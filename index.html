@@ -1,1108 +1,655 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <title>Magic Lab</title>
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <!-- Simple clean styling -->
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Magic Lab · mini GitHub</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Firebase SDK -->
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+    import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+    import { getDatabase, ref, set, get, child, push, update, onValue } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+    
+    // Your Firebase configuration
+    const firebaseConfig = {
+      apiKey: "AIzaSyCX70UNnwqrunBYhueywneHYwG46MdGZTc",
+      authDomain: "zedbangers-86dad.firebaseapp.com",
+      databaseURL: "https://zedbangers-86dad-default-rtdb.firebaseio.com",
+      projectId: "zedbangers-86dad",
+      storageBucket: "zedbangers-86dad.firebasestorage.app",
+      messagingSenderId: "1003063693888",
+      appId: "1:1003063693888:web:3a8d6763927d469b2ec5a5",
+      measurementId: "G-LMQM0Y39ZH"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getDatabase(app);
+
+    // Groq API Key (baked in)
+    const GROQ_API_KEY = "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";
+    // GitHub PAT (baked in)
+    const GITHUB_PAT = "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";
+
+    // ---------- Global State ----------
+    let currentUser = null;
+    let userProfile = null;
+    let currentScreen = 'auth'; // auth, museum, createMillstone, millstoneDetail, editFile, roomSettings
+    let selectedMillstone = null;
+    let editingFileContent = '';
+    let editingFilePath = 'index.html';
+
+    // ---------- Helper Functions ----------
+    function showScreen(screenId) {
+      document.querySelectorAll('.screen').forEach(s => s.classList.add('hidden'));
+      document.getElementById(screenId).classList.remove('hidden');
+      currentScreen = screenId;
+    }
+
+    function showToast(msg, isError = false) {
+      const toast = document.createElement('div');
+      toast.className = `fixed bottom-5 left-1/2 transform -translate-x-1/2 px-4 py-2 rounded-lg text-white text-sm z-50 ${isError ? 'bg-red-600' : 'bg-green-600'}`;
+      toast.innerText = msg;
+      document.body.appendChild(toast);
+      setTimeout(() => toast.remove(), 3000);
+    }
+
+    async function githubAPI(endpoint, method = 'GET', body = null) {
+      const base = 'https://api.github.com';
+      const res = await fetch(`${base}${endpoint}`, {
+        method,
+        headers: {
+          'Authorization': `token ${GITHUB_PAT}`,
+          'Accept': 'application/vnd.github.v3+json',
+          'Content-Type': 'application/json'
+        },
+        body: body ? JSON.stringify(body) : undefined
+      });
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.message || 'GitHub API error');
+      }
+      return res.json();
+    }
+
+    // ---------- Auth & Profile ----------
+    window.signup = async () => {
+      const email = document.getElementById('signupEmail').value;
+      const pass = document.getElementById('signupPassword').value;
+      const name = document.getElementById('signupName').value;
+      const age = document.getElementById('signupAge').value;
+      const sex = document.getElementById('signupSex').value;
+      const country = document.getElementById('signupCountry').value;
+      const occupation = document.getElementById('signupOccupation').value;
+      const heard = document.getElementById('signupHeard').value;
+      
+      try {
+        const cred = await createUserWithEmailAndPassword(auth, email, pass);
+        const user = cred.user;
+        await set(ref(db, `users/${user.uid}/profile`), {
+          name, age, sex, country, occupation, heard, email
+        });
+        showToast('Account created! Welcome to Magic Lab');
+        // will auto trigger onAuthStateChanged
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    };
+
+    window.login = async () => {
+      const email = document.getElementById('loginEmail').value;
+      const pass = document.getElementById('loginPassword').value;
+      try {
+        await signInWithEmailAndPassword(auth, email, pass);
+        showToast('Logged in');
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    };
+
+    window.logout = async () => {
+      await signOut(auth);
+      currentUser = null;
+      userProfile = null;
+      showScreen('auth');
+    };
+
+    // ---------- Museum (Home) ----------
+    async function loadMuseum() {
+      if (!currentUser) return;
+      // Fetch user profile
+      const snap = await get(child(ref(db), `users/${currentUser.uid}/profile`));
+      if (snap.exists()) userProfile = snap.val();
+      document.getElementById('museumUserName').innerText = userProfile?.name || currentUser.email;
+      
+      // Fetch user's millstones from Firebase
+      const millstonesRef = ref(db, `users/${currentUser.uid}/millstones`);
+      onValue(millstonesRef, (snap) => {
+        const container = document.getElementById('millstoneList');
+        container.innerHTML = '';
+        if (!snap.exists()) {
+          container.innerHTML = '<p class="text-gray-500 text-center py-8">No millstones yet. Create your first one!</p>';
+          return;
+        }
+        const millstones = snap.val();
+        Object.entries(millstones).forEach(([id, m]) => {
+          const card = document.createElement('div');
+          card.className = 'bg-white rounded-xl shadow p-4 border border-gray-200 hover:shadow-md transition';
+          card.innerHTML = `
+            <div class="flex justify-between items-start">
+              <div>
+                <h3 class="font-semibold text-lg">${m.name}</h3>
+                <p class="text-gray-600 text-sm">${m.description || 'No description'}</p>
+                <p class="text-xs text-gray-400 mt-1">Updated ${new Date(m.updatedAt).toLocaleString()}</p>
+              </div>
+              <span class="bg-purple-100 text-purple-800 text-xs px-2 py-1 rounded-full">${m.visibility || 'public'}</span>
+            </div>
+            <div class="mt-3 flex gap-2">
+              <button onclick="viewMillstone('${id}')" class="text-sm bg-gray-100 px-3 py-1 rounded hover:bg-gray-200">View</button>
+              <button onclick="openRoomSettings('${id}')" class="text-sm bg-indigo-50 text-indigo-700 px-3 py-1 rounded hover:bg-indigo-100">Room</button>
+            </div>
+          `;
+          container.appendChild(card);
+        });
+      });
+    }
+
+    window.viewMillstone = (id) => {
+      selectedMillstone = id;
+      fetchMillstoneDetail(id);
+    };
+
+    async function fetchMillstoneDetail(id) {
+      const snap = await get(child(ref(db), `users/${currentUser.uid}/millstones/${id}`));
+      if (!snap.exists()) return;
+      const m = snap.val();
+      selectedMillstone = { id, ...m };
+      
+      // Fill UI
+      document.getElementById('detailName').innerText = m.name;
+      document.getElementById('detailDesc').innerText = m.description || '';
+      document.getElementById('detailVisibility').innerText = m.visibility || 'public';
+      document.getElementById('detailUpdated').innerText = new Date(m.updatedAt).toLocaleString();
+      document.getElementById('detailRepoUrl').href = m.html_url || '#';
+      document.getElementById('detailRepoUrl').innerText = m.full_name || '';
+      
+      // Files list
+      const filesDiv = document.getElementById('detailFiles');
+      filesDiv.innerHTML = '';
+      if (m.files) {
+        Object.entries(m.files).forEach(([path, file]) => {
+          const row = document.createElement('div');
+          row.className = 'flex items-center justify-between py-2 border-b';
+          row.innerHTML = `
+            <span class="font-mono text-sm">${path}</span>
+            <button onclick="editFile('${id}', '${path}')" class="text-blue-600 text-sm">Edit</button>
+          `;
+          filesDiv.appendChild(row);
+        });
+      }
+      
+      // Identity
+      const identityDiv = document.getElementById('detailIdentity');
+      if (m.identity) {
+        identityDiv.innerHTML = `<p class="text-gray-700">${m.identity}</p>`;
+      } else {
+        identityDiv.innerHTML = `<button onclick="addIdentity('${id}')" class="text-blue-600">+ Add an Identity</button>`;
+      }
+      
+      showScreen('millstoneDetail');
+    }
+
+    window.createMillstone = () => {
+      document.getElementById('millstoneName').value = '';
+      document.getElementById('millstoneDesc').value = '';
+      document.getElementById('millstoneVisibility').value = 'public';
+      document.getElementById('millstoneIdentity').value = '';
+      showScreen('createMillstone');
+    };
+
+    window.publishMillstone = async () => {
+      const name = document.getElementById('millstoneName').value.trim();
+      const desc = document.getElementById('millstoneDesc').value.trim();
+      const visibility = document.getElementById('millstoneVisibility').value;
+      const identity = document.getElementById('millstoneIdentity').value.trim();
+      
+      if (!name) return showToast('Millstone name required', true);
+      
+      showToast('Creating millstone on GitHub...');
+      try {
+        // Create repo via GitHub API
+        const repoName = `MagicLab-${currentUser.uid.slice(0,6)}-${name.replace(/\s+/g, '-')}-${Date.now()}`;
+        const repo = await githubAPI('/user/repos', 'POST', {
+          name: repoName,
+          description: desc,
+          private: visibility === 'private',
+          auto_init: true
+        });
+        
+        // If identity provided, create Identity.md
+        if (identity) {
+          await githubAPI(`/repos/${repo.owner.login}/${repo.name}/contents/Identity.md`, 'PUT', {
+            message: 'Add Identity',
+            content: btoa(unescape(encodeURIComponent(identity)))
+          });
+        }
+        
+        // Save to Firebase
+        const millstoneRef = push(ref(db, `users/${currentUser.uid}/millstones`));
+        const millstoneData = {
+          name,
+          description: desc,
+          visibility,
+          identity,
+          githubRepo: repo.name,
+          full_name: repo.full_name,
+          html_url: repo.html_url,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          files: {}
+        };
+        await set(millstoneRef, millstoneData);
+        
+        showToast('Millstone published! Now add files.');
+        selectedMillstone = { id: millstoneRef.key, ...millstoneData };
+        // Go to file addition screen
+        document.getElementById('addFilesMillstoneName').innerText = name;
+        showScreen('addFilesAfterCreate');
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    };
+
+    window.createNewFileAfterCreate = () => {
+      editingFilePath = 'index.html';
+      editingFileContent = '';
+      document.getElementById('fileNameInput').value = 'index.html';
+      document.getElementById('fileContentArea').value = '';
+      document.getElementById('previewFrame').srcdoc = '';
+      showScreen('editFile');
+    };
+
+    window.importFileFromDevice = () => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.onchange = async (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        const content = await file.text();
+        editingFilePath = file.name;
+        editingFileContent = content;
+        document.getElementById('fileNameInput').value = file.name;
+        document.getElementById('fileContentArea').value = content;
+        updatePreview();
+        showScreen('editFile');
+      };
+      input.click();
+    };
+
+    window.editFile = (millstoneId, path) => {
+      selectedMillstone = { id: millstoneId };
+      // fetch file content from GitHub
+      get(child(ref(db), `users/${currentUser.uid}/millstones/${millstoneId}`)).then(snap => {
+        const m = snap.val();
+        selectedMillstone = { id: millstoneId, ...m };
+        const content = m.files?.[path]?.content || '';
+        editingFilePath = path;
+        editingFileContent = content;
+        document.getElementById('fileNameInput').value = path;
+        document.getElementById('fileContentArea').value = content;
+        updatePreview();
+        showScreen('editFile');
+      });
+    };
+
+    window.updatePreview = () => {
+      const content = document.getElementById('fileContentArea').value;
+      editingFileContent = content;
+      document.getElementById('previewFrame').srcdoc = content;
+    };
+
+    window.pushFileChanges = async () => {
+      if (!selectedMillstone) return;
+      const path = document.getElementById('fileNameInput').value.trim();
+      const content = document.getElementById('fileContentArea').value;
+      if (!path) return showToast('File name required', true);
+      
+      showToast('Pushing to Origin...');
+      try {
+        const m = selectedMillstone;
+        const repoFull = m.full_name;
+        
+        // Check if file exists to get SHA
+        let sha = null;
+        try {
+          const existing = await githubAPI(`/repos/${repoFull}/contents/${path}`);
+          sha = existing.sha;
+        } catch (e) {}
+        
+        await githubAPI(`/repos/${repoFull}/contents/${path}`, 'PUT', {
+          message: `Update ${path} via Magic Lab`,
+          content: btoa(unescape(encodeURIComponent(content))),
+          sha
+        });
+        
+        // Update firebase
+        const updates = {};
+        updates[`users/${currentUser.uid}/millstones/${m.id}/files/${path}`] = { content, updatedAt: new Date().toISOString() };
+        updates[`users/${currentUser.uid}/millstones/${m.id}/updatedAt`] = new Date().toISOString();
+        await update(ref(db), updates);
+        
+        showToast('Changes pushed to Origin');
+        if (currentScreen === 'editFile') {
+          showScreen('millstoneDetail');
+          fetchMillstoneDetail(m.id);
+        }
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    };
+
+    window.openRoomSettings = (id) => {
+      selectedMillstone = id;
+      get(child(ref(db), `users/${currentUser.uid}/millstones/${id}`)).then(snap => {
+        const m = snap.val();
+        selectedMillstone = { id, ...m };
+        document.getElementById('roomRepoName').innerText = m.full_name;
+        document.getElementById('roomStatus').innerText = m.pagesUrl ? 'Live' : 'Not deployed';
+        document.getElementById('roomUrl').innerHTML = m.pagesUrl ? `<a href="${m.pagesUrl}" target="_blank" class="text-blue-600">${m.pagesUrl}</a>` : '—';
+        showScreen('roomSettings');
+      });
+    };
+
+    window.enableGitHubPages = async () => {
+      if (!selectedMillstone) return;
+      showToast('Enabling Room (GitHub Pages)...');
+      try {
+        const m = selectedMillstone;
+        await githubAPI(`/repos/${m.full_name}/pages`, 'POST', {
+          source: { branch: 'main', path: '/' }
+        });
+        // Wait a moment and get the URL
+        setTimeout(async () => {
+          const pages = await githubAPI(`/repos/${m.full_name}/pages`);
+          const url = pages.html_url;
+          await update(ref(db), {
+            [`users/${currentUser.uid}/millstones/${m.id}/pagesUrl`]: url
+          });
+          document.getElementById('roomStatus').innerText = 'Live';
+          document.getElementById('roomUrl').innerHTML = `<a href="${url}" target="_blank" class="text-blue-600">${url}</a>`;
+          showToast('Room is live!');
+        }, 3000);
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    };
+
+    // AI Features (Groq)
+    window.aiDebug = async () => {
+      const code = document.getElementById('fileContentArea').value;
+      if (!code) return showToast('No code to debug', true);
+      showToast('AI analyzing...');
+      try {
+        const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${GROQ_API_KEY}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            model: 'llama3-8b-8192',
+            messages: [
+              { role: 'system', content: 'You are an expert web developer. Find bugs and suggest fixes for the provided HTML/CSS/JS code. Be concise.' },
+              { role: 'user', content: `Debug this code:\n${code}` }
+            ],
+            temperature: 0.2
+          })
+        });
+        const data = await res.json();
+        const reply = data.choices[0].message.content;
+        document.getElementById('aiResponse').innerText = reply;
+        document.getElementById('aiModal').classList.remove('hidden');
+      } catch (e) {
+        showToast('AI error: ' + e.message, true);
+      }
+    };
+
+    window.closeAiModal = () => {
+      document.getElementById('aiModal').classList.add('hidden');
+    };
+
+    // Initialize auth state
+    onAuthStateChanged(auth, (user) => {
+      currentUser = user;
+      if (user) {
+        loadMuseum();
+        showScreen('museum');
+      } else {
+        showScreen('auth');
+      }
+    });
+
+    // Make functions global
+    window.viewMillstone = viewMillstone;
+    window.createMillstone = createMillstone;
+    window.publishMillstone = publishMillstone;
+    window.createNewFileAfterCreate = createNewFileAfterCreate;
+    window.importFileFromDevice = importFileFromDevice;
+    window.editFile = editFile;
+    window.updatePreview = updatePreview;
+    window.pushFileChanges = pushFileChanges;
+    window.openRoomSettings = openRoomSettings;
+    window.enableGitHubPages = enableGitHubPages;
+    window.aiDebug = aiDebug;
+    window.closeAiModal = closeAiModal;
+  </script>
   <style>
-    * {
-      box-sizing: border-box;
-      margin: 0;
-      padding: 0;
-      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    }
-    body {
-      background: #050816;
-      color: #e5e7eb;
-      min-height: 100vh;
-      display: flex;
-      align-items: stretch;
-      justify-content: center;
-    }
-    .app {
-      width: 100%;
-      max-width: 1200px;
-      padding: 16px;
-    }
-    .card {
-      background: #0b1020;
-      border-radius: 12px;
-      padding: 16px;
-      margin-bottom: 16px;
-      border: 1px solid #1f2937;
-    }
-    .title {
-      font-size: 24px;
-      font-weight: 700;
-      margin-bottom: 8px;
-      color: #facc15;
-    }
-    .subtitle {
-      font-size: 14px;
-      color: #9ca3af;
-      margin-bottom: 16px;
-    }
-    .row {
-      display: flex;
-      gap: 12px;
-      flex-wrap: wrap;
-    }
-    .col {
-      flex: 1;
-      min-width: 260px;
-    }
-    label {
-      display: block;
-      font-size: 13px;
-      margin-bottom: 4px;
-      color: #d1d5db;
-    }
-    input, select, textarea {
-      width: 100%;
-      padding: 8px 10px;
-      border-radius: 8px;
-      border: 1px solid #374151;
-      background: #020617;
-      color: #e5e7eb;
-      font-size: 14px;
-      outline: none;
-    }
-    textarea {
-      min-height: 80px;
-      resize: vertical;
-    }
-    input:focus, select:focus, textarea:focus {
-      border-color: #facc15;
-    }
-    button {
-      padding: 8px 14px;
-      border-radius: 999px;
-      border: none;
-      cursor: pointer;
-      font-size: 14px;
-      font-weight: 600;
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-    }
-    .btn-primary {
-      background: linear-gradient(135deg, #facc15, #f97316);
-      color: #111827;
-    }
-    .btn-secondary {
-      background: #111827;
-      color: #e5e7eb;
-      border: 1px solid #374151;
-    }
-    .btn-ghost {
-      background: transparent;
-      color: #9ca3af;
-    }
-    .btn-full {
-      width: 100%;
-      justify-content: center;
-    }
-    .tabs {
-      display: flex;
-      gap: 8px;
-      border-bottom: 1px solid #1f2937;
-      margin-bottom: 8px;
-    }
-    .tab {
-      padding: 6px 10px;
-      font-size: 13px;
-      cursor: pointer;
-      border-radius: 999px 999px 0 0;
-      border: 1px solid transparent;
-      border-bottom: none;
-      color: #9ca3af;
-    }
-    .tab.active {
-      background: #020617;
-      border-color: #374151;
-      color: #facc15;
-    }
-    .pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      padding: 4px 8px;
-      border-radius: 999px;
-      font-size: 11px;
-      background: #020617;
-      border: 1px solid #1f2937;
-      color: #9ca3af;
-    }
-    .pill strong {
-      color: #e5e7eb;
-    }
-    .list {
-      margin-top: 8px;
-      border-radius: 8px;
-      border: 1px solid #1f2937;
-      overflow: hidden;
-    }
-    .list-item {
-      padding: 10px 12px;
-      border-bottom: 1px solid #111827;
-      cursor: pointer;
-    }
-    .list-item:last-child {
-      border-bottom: none;
-    }
-    .list-item:hover {
-      background: #020617;
-    }
-    .list-title {
-      font-size: 14px;
-      font-weight: 600;
-      color: #e5e7eb;
-    }
-    .list-sub {
-      font-size: 12px;
-      color: #9ca3af;
-      margin-top: 2px;
-    }
-    .badge {
-      display: inline-block;
-      padding: 2px 8px;
-      border-radius: 999px;
-      font-size: 11px;
-      background: #111827;
-      color: #9ca3af;
-      border: 1px solid #1f2937;
-    }
-    .flex-between {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 8px;
-    }
-    .mt-8 { margin-top: 8px; }
-    .mt-12 { margin-top: 12px; }
-    .mt-16 { margin-top: 16px; }
-    .mt-24 { margin-top: 24px; }
+    .screen { transition: opacity 0.2s; }
     .hidden { display: none !important; }
-    .code-area {
-      width: 100%;
-      min-height: 200px;
-      font-family: "JetBrains Mono width: 100%;
-      min-height: 200px;
-      font-family: "JetBrains Mono", "Fira Code", monospace;
-      font-size: 13px;
-      background: #020617;
-      color: #e5e7eb;
-      border-radius: 8px;
-      border: 1px solid #374151;
-      padding: 8px 10px;
-      resize: vertical;
-      outline: none;
-    }
-    iframe.preview-frame {
-      width: 100%;
-      min-height: 220px;
-      border-radius: 8px;
-      border: 1px solid #374151;
-      background: #020617;
-    }
-    .tagline {
-      font-size: 13px;
-      color: #9ca3af;
-    }
-    .danger {
-      color: #f97373;
-      font-size: 12px;
-      margin-top: 4px;
-    }
-    .nav-top {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin-bottom: 12px;
-    }
-    .logo {
-      font-weight: 800;
-      letter-spacing: 0.08em;
-      font-size: 18px;
-    }
-    .logo span {
-      color: #facc15;
-    }
-    .chip {
-      font-size: 11px;
-      padding: 2px 8px;
-      border-radius: 999px;
-      background: #111827;
-      border: 1px solid #1f2937;
-      color: #9ca3af;
-    }
-    .small {
-      font-size: 12px;
-    }
   </style>
-
-  <!-- Firebase SDKs -->
-  <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-auth.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-database.js"></script>
 </head>
-<body>
-<div class="app">
-  <!-- Top bar -->
-  <div class="nav-top">
-    <div>
-      <div class="logo">MAGIC<span>LAB</span></div>
-      <div class="tagline">Mini GitHub • Milestones • Code • Rooms • AI‑ready</div>
+<body class="bg-gray-50 text-gray-900">
+
+<!-- AI Modal -->
+<div id="aiModal" class="hidden fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+  <div class="bg-white rounded-xl max-w-2xl w-full max-h-[80vh] overflow-auto p-6">
+    <div class="flex justify-between items-center mb-4">
+      <h3 class="text-xl font-bold">🧠 Magic AI (Groq)</h3>
+      <button onclick="closeAiModal()" class="text-gray-500 text-2xl">&times;</button>
     </div>
-    <div>
-      <span id="currentUserEmail" class="chip hidden"></span>
-      <button id="logoutBtn" class="btn-secondary hidden">Logout</button>
-    </div>
+    <div id="aiResponse" class="prose prose-sm whitespace-pre-wrap"></div>
   </div>
+</div>
 
-  <!-- AUTH CARD -->
-  <div id="authCard" class="card">
-    <div class="title">Welcome to Magic Lab</div>
-    <div class="subtitle">Create your lab account to start crafting milestones and shipping magic.</div>
-
-    <div class="tabs">
-      <div id="tabLogin" class="tab active">Login</div>
-      <div id="tabSignup" class="tab">Sign up</div>
+<!-- AUTH SCREEN -->
+<div id="auth" class="screen min-h-screen flex items-center justify-center p-4">
+  <div class="bg-white rounded-2xl shadow-xl p-8 w-full max-w-md">
+    <h1 class="text-3xl font-bold text-center mb-2">✨ Magic Lab</h1>
+    <p class="text-gray-500 text-center mb-6">Your mini GitHub</p>
+    
+    <!-- Tabs -->
+    <div class="flex border-b mb-6">
+      <button class="flex-1 py-2 font-medium text-purple-600 border-b-2 border-purple-600" id="tabLoginBtn" onclick="document.getElementById('loginForm').classList.remove('hidden'); document.getElementById('signupForm').classList.add('hidden'); this.classList.add('text-purple-600','border-purple-600'); document.getElementById('tabSignupBtn').classList.remove('text-purple-600','border-purple-600'); document.getElementById('tabSignupBtn').classList.add('text-gray-500')">Login</button>
+      <button class="flex-1 py-2 font-medium text-gray-500" id="tabSignupBtn" onclick="document.getElementById('signupForm').classList.remove('hidden'); document.getElementById('loginForm').classList.add('hidden'); this.classList.add('text-purple-600','border-purple-600'); document.getElementById('tabLoginBtn').classList.remove('text-purple-600','border-purple-600'); document.getElementById('tabLoginBtn').classList.add('text-gray-500')">Sign Up</button>
     </div>
-
-    <!-- LOGIN FORM -->
+    
+    <!-- Login Form -->
     <div id="loginForm">
-      <div class="row">
-        <div class="col">
-          <label>Email</label>
-          <input type="email" id="loginEmail" placeholder="you@example.com" />
-        </div>
-        <div class="col">
-          <label>Password</label>
-          <input type="password" id="loginPassword" placeholder="••••••••" />
-        </div>
-      </div>
-      <button id="loginBtn" class="btn-primary btn-full mt-16">Login</button>
-      <div id="loginError" class="danger"></div>
+      <input id="loginEmail" type="email" placeholder="Email" class="w-full p-3 border rounded-lg mb-3">
+      <input id="loginPassword" type="password" placeholder="Password" class="w-full p-3 border rounded-lg mb-4">
+      <button onclick="login()" class="w-full bg-purple-600 text-white py-3 rounded-lg font-medium hover:bg-purple-700">Enter Museum</button>
     </div>
-
-    <!-- SIGNUP FORM -->
+    
+    <!-- Signup Form -->
     <div id="signupForm" class="hidden">
-      <div class="row">
-        <div class="col">
-          <label>Full Name</label>
-          <input type="text" id="signupName" placeholder="Your name" />
-        </div>
-        <div class="col">
-          <label>Age</label>
-          <input type="number" id="signupAge" placeholder="18" />
-        </div>
-      </div>
-      <div class="row mt-8">
-        <div class="col">
-          <label>Sex</label>
-          <select id="signupSex">
-            <option value="">Select</option>
-            <option>Male</option>
-            <option>Female</option>
-            <option>Other</option>
-          </select>
-        </div>
-        <div class="col">
-          <label>Country</label>
-          <input type="text" id="signupCountry" placeholder="Zambia" />
-        </div>
-      </div>
-      <div class="row mt-8">
-        <div class="col">
-          <label>What do you do?</label>
-          <input type="text" id="signupRole" placeholder="Developer, Designer, Student..." />
-        </div>
-        <div class="col">
-          <label>How did you hear about Magic Lab?</label>
-          <input type="text" id="signupSource" placeholder="Friend, Social, Web..." />
-        </div>
-      </div>
-      <div class="row mt-8">
-        <div class="col">
-          <label>Email</label>
-          <input type="email" id="signupEmail" placeholder="you@example.com" />
-        </div>
-        <div class="col">
-          <label>Password</label>
-          <input type="password" id="signupPassword" placeholder="••••••••" />
-        </div>
-      </div>
-      <button id="signupBtn" class="btn-primary btn-full mt-16">Create Account</button>
-      <div id="signupError" class="danger"></div>
+      <input id="signupEmail" type="email" placeholder="Email" class="w-full p-3 border rounded-lg mb-3">
+      <input id="signupPassword" type="password" placeholder="Password" class="w-full p-3 border rounded-lg mb-3">
+      <input id="signupName" placeholder="Full Name" class="w-full p-3 border rounded-lg mb-3">
+      <input id="signupAge" type="number" placeholder="Age" class="w-full p-3 border rounded-lg mb-3">
+      <select id="signupSex" class="w-full p-3 border rounded-lg mb-3">
+        <option>Male</option><option>Female</option><option>Other</option>
+      </select>
+      <input id="signupCountry" placeholder="Country" class="w-full p-3 border rounded-lg mb-3">
+      <input id="signupOccupation" placeholder="What do you do?" class="w-full p-3 border rounded-lg mb-3">
+      <input id="signupHeard" placeholder="How did you hear about Magic Lab?" class="w-full p-3 border rounded-lg mb-4">
+      <button onclick="signup()" class="w-full bg-purple-600 text-white py-3 rounded-lg font-medium hover:bg-purple-700">Create Account & Enter</button>
     </div>
   </div>
+</div>
 
-  <!-- MUSEUM (HOME) -->
-  <div id="museumView" class="card hidden">
-    <div class="flex-between">
-      <div>
-        <div class="title">Museum</div>
-        <div class="subtitle">Your milestones, your code, your rooms. This is your tiny GitHub universe.</div>
-      </div>
-      <div>
-        <button id="btnNewMilestone" class="btn-primary">Create New Milestone</button>
-      </div>
+<!-- MUSEUM SCREEN (Home) -->
+<div id="museum" class="screen hidden min-h-screen bg-gray-50">
+  <header class="bg-white shadow-sm p-4 flex justify-between items-center">
+    <h1 class="text-2xl font-bold text-purple-600">🏛️ Magic Lab Museum</h1>
+    <div class="flex items-center gap-3">
+      <span id="museumUserName" class="text-gray-700"></span>
+      <button onclick="logout()" class="text-sm bg-gray-200 px-3 py-1 rounded">Logout</button>
     </div>
-
-    <div class="row mt-12">
-      <div class="col">
-        <label>Search milestones</label>
-        <input type="text" id="searchMilestones" placeholder="Search by name or description..." />
-      </div>
-      <div class="col">
-        <label>Stats</label>
-        <div class="row">
-          <div class="pill"><strong id="statMilestones">0</strong> milestones</div>
-          <div class="pill"><strong id="statPublic">0</strong> public</div>
-          <div class="pill"><strong id="statPrivate">0</strong> private</div>
-        </div>
-      </div>
+  </header>
+  <div class="max-w-4xl mx-auto p-4">
+    <div class="flex justify-between items-center mb-6">
+      <h2 class="text-xl font-semibold">Your Millstones</h2>
+      <button onclick="createMillstone()" class="bg-purple-600 text-white px-4 py-2 rounded-lg hover:bg-purple-700">+ New Millstone</button>
     </div>
+    <div id="millstoneList" class="space-y-3"></div>
+  </div>
+</div>
 
-    <div class="mt-16">
-      <div class="flex-between">
-        <div class="small">Your Milestones</div>
-        <div class="small">Sorted by latest activity</div>
-      </div>
-      <div id="milestoneList" class="list mt-8">
-        <!-- Filled by JS -->
-      </div>
-      <div id="noMilestones" class="small mt-8">No milestones yet. Hit “Create New Milestone” to start your first one.</div>
+<!-- CREATE MILLSTONE SCREEN -->
+<div id="createMillstone" class="screen hidden min-h-screen bg-gray-50 p-4">
+  <div class="max-w-md mx-auto bg-white rounded-xl shadow p-6 mt-8">
+    <button onclick="showScreen('museum')" class="mb-4 text-purple-600">← Back to Museum</button>
+    <h2 class="text-2xl font-bold mb-6">Create New Millstone</h2>
+    <input id="millstoneName" placeholder="Millstone Name" class="w-full p-3 border rounded-lg mb-4">
+    <textarea id="millstoneDesc" placeholder="Description" class="w-full p-3 border rounded-lg mb-4"></textarea>
+    <select id="millstoneVisibility" class="w-full p-3 border rounded-lg mb-4">
+      <option value="public">Public</option>
+      <option value="private">Private</option>
+    </select>
+    <textarea id="millstoneIdentity" placeholder="Identity (like README)" class="w-full p-3 border rounded-lg mb-6 h-32"></textarea>
+    <button onclick="publishMillstone()" class="w-full bg-purple-600 text-white py-3 rounded-lg font-medium hover:bg-purple-700">Publish Millstone</button>
+  </div>
+</div>
+
+<!-- ADD FILES AFTER CREATE -->
+<div id="addFilesAfterCreate" class="screen hidden min-h-screen bg-gray-50 p-4">
+  <div class="max-w-md mx-auto bg-white rounded-xl shadow p-6 mt-8 text-center">
+    <h2 class="text-2xl font-bold mb-2">✨ Almost done</h2>
+    <p class="text-gray-600 mb-6">Add files to <span id="addFilesMillstoneName" class="font-semibold"></span></p>
+    <div class="space-y-4">
+      <button onclick="createNewFileAfterCreate()" class="w-full bg-purple-100 text-purple-700 py-3 rounded-lg font-medium hover:bg-purple-200">+ Create New File</button>
+      <button onclick="importFileFromDevice()" class="w-full bg-gray-100 text-gray-700 py-3 rounded-lg font-medium hover:bg-gray-200">📂 Import from Device</button>
+      <button onclick="showScreen('museum')" class="w-full text-gray-500 py-2">Skip for now</button>
     </div>
   </div>
+</div>
 
-  <!-- CREATE MILESTONE -->
-  <div id="createMilestoneView" class="card hidden">
-    <div class="title">Create a New Milestone</div>
-    <div class="subtitle">Name it, describe it, define its identity. This is your Magic Lab repository.</div>
+<!-- EDIT FILE SCREEN (with preview) -->
+<div id="editFile" class="screen hidden min-h-screen bg-gray-50">
+  <header class="bg-white shadow-sm p-4 flex items-center gap-3">
+    <button onclick="showScreen('millstoneDetail')" class="text-purple-600">← Back</button>
+    <h2 class="font-semibold">Editing: <span id="editingFilePathLabel">index.html</span></h2>
+    <div class="flex-1"></div>
+    <button onclick="aiDebug()" class="bg-indigo-100 text-indigo-700 px-3 py-1 rounded mr-2">🤖 AI Debug</button>
+    <button onclick="pushFileChanges()" class="bg-purple-600 text-white px-4 py-1 rounded">Push Changes</button>
+  </header>
+  <div class="p-4">
+    <input id="fileNameInput" placeholder="File name (e.g., index.html)" class="w-full p-2 border rounded mb-4" value="index.html">
+    <div class="flex gap-2 mb-2">
+      <button onclick="document.getElementById('editTab').classList.remove('hidden'); document.getElementById('previewTab').classList.add('hidden');" class="text-sm px-3 py-1 bg-gray-200 rounded">Edit</button>
+      <button onclick="document.getElementById('previewTab').classList.remove('hidden'); document.getElementById('editTab').classList.add('hidden');" class="text-sm px-3 py-1 bg-gray-200 rounded">Preview</button>
+    </div>
+    <div id="editTab">
+      <textarea id="fileContentArea" class="w-full h-96 p-4 font-mono text-sm border rounded" placeholder="Paste your code here..."></textarea>
+    </div>
+    <div id="previewTab" class="hidden">
+      <iframe id="previewFrame" class="w-full h-96 border rounded bg-white"></iframe>
+    </div>
+    <p class="text-xs text-gray-500 mt-2">Edit and preview. Push changes to Origin (main).</p>
+  </div>
+</div>
 
-    <div class="row mt-8">
-      <div class="col">
-        <label>Milestone Name</label>
-        <input type="text" id="msName" placeholder="my-portfolio" />
+<!-- MILLSTONE DETAIL SCREEN -->
+<div id="millstoneDetail" class="screen hidden min-h-screen bg-gray-50">
+  <header class="bg-white shadow-sm p-4 flex items-center">
+    <button onclick="showScreen('museum')" class="text-purple-600 mr-4">← Museum</button>
+    <h2 id="detailName" class="text-xl font-semibold"></h2>
+    <div class="flex-1"></div>
+    <div class="flex gap-4 text-sm">
+      <span>⭐ 0</span><span>🍴 0</span><span>👁️ 0</span>
+    </div>
+  </header>
+  <div class="max-w-5xl mx-auto p-4">
+    <div class="bg-white rounded-xl shadow p-6 mb-6">
+      <div class="flex justify-between">
+        <div>
+          <p id="detailDesc" class="text-gray-600 mb-2"></p>
+          <span id="detailVisibility" class="bg-gray-200 text-xs px-2 py-1 rounded"></span>
+          <p class="text-xs text-gray-400 mt-2">Updated: <span id="detailUpdated"></span></p>
+        </div>
+        <a id="detailRepoUrl" href="#" target="_blank" class="text-blue-600 text-sm">View on GitHub</a>
       </div>
-      <div class="col">
-        <label>Visibility</label>
-        <select id="msVisibility">
-          <option value="public">Public</option>
-          <option value="private">Private</option>
+    </div>
+    
+    <div class="flex border-b mb-4">
+      <button class="px-4 py-2 font-medium text-purple-600 border-b-2 border-purple-600">Code</button>
+      <button class="px-4 py-2 text-gray-500">Issues</button>
+      <button class="px-4 py-2 text-gray-500">More ▼</button>
+    </div>
+    
+    <div class="bg-white rounded-xl shadow p-6">
+      <div class="flex items-center gap-4 text-sm text-gray-600 mb-4">
+        <span>🌿 Origin</span>
+        <span>1 Branch</span>
+        <span>0 Tags</span>
+      </div>
+      <div id="detailFiles" class="mb-6"></div>
+      <div class="mt-6 pt-4 border-t">
+        <h4 class="font-medium mb-2">Identity</h4>
+        <div id="detailIdentity"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ROOM SETTINGS SCREEN (Pages) -->
+<div id="roomSettings" class="screen hidden min-h-screen bg-gray-50 p-4">
+  <div class="max-w-2xl mx-auto bg-white rounded-xl shadow p-6">
+    <button onclick="showScreen('museum')" class="mb-4 text-purple-600">← Back</button>
+    <h2 class="text-2xl font-bold mb-6">🏠 Room Settings (GitHub Pages)</h2>
+    <p class="text-gray-600 mb-4">Millstone: <span id="roomRepoName" class="font-mono"></span></p>
+    
+    <div class="border rounded-lg p-4 mb-6">
+      <p class="font-medium mb-2">Deployment</p>
+      <div class="flex items-center justify-between">
+        <span>Source: Deploy from a branch</span>
+        <select class="border rounded p-2 text-sm">
+          <option>Origin (main)</option>
         </select>
       </div>
+      <button onclick="enableGitHubPages()" class="mt-4 bg-purple-600 text-white px-4 py-2 rounded hover:bg-purple-700">Enable Room</button>
     </div>
-
-    <div class="mt-8">
-      <label>Description</label>
-      <textarea id="msDescription" placeholder="Short description of your milestone..."></textarea>
+    
+    <div class="border-t pt-4">
+      <p class="font-medium mb-1">Live URL</p>
+      <p id="roomStatus" class="text-sm text-gray-500 mb-2">Not deployed</p>
+      <div id="roomUrl" class="text-blue-600 break-all"></div>
     </div>
-
-    <div class="mt-8">
-      <label>Identity (like README)</label>
-      <textarea id="msIdentity" placeholder="# My Milestone&#10;Describe your project, features, and purpose here."></textarea>
-    </div>
-
-    <div class="flex-between mt-16">
-      <button id="btnCancelCreateMs" class="btn-ghost">Back to Museum</button>
-      <button id="btnPublishMs" class="btn-primary">Publish Milestone</button>
-    </div>
-    <div id="createMsError" class="danger"></div>
-  </div>
-
-  <!-- ALMOST DONE VIEW -->
-  <div id="almostDoneView" class="card hidden">
-    <div class="title">Almost done ✨</div>
-    <div class="subtitle">Your milestone is created. Now add files to bring it to life.</div>
-
-    <div class="row mt-12">
-      <div class="col">
-        <button id="btnCreateNewFile" class="btn-primary btn-full">Create New File</button>
-      </div>
-      <div class="col">
-        <button id="btnImportFile" class="btn-secondary btn-full" disabled>Import Existing Files (coming soon)</button>
-      </div>
-    </div>
-
-    <div class="mt-16 small">
-      Current milestone: <span id="currentMsNameLabel" class="badge"></span>
-    </div>
-
-    <div class="mt-8">
-      <button id="btnBackToMuseumFromAlmost" class="btn-ghost">Back to Museum</button>
-    </div>
-  </div>
-
-  <!-- FILE EDITOR VIEW -->
-  <div id="fileEditorView" class="card hidden">
-    <div class="flex-between">
-      <div>
-        <div class="title">File Editor</div>
-        <div class="subtitle">Create or edit files inside your milestone. Preview HTML instantly.</div>
-      </div>
-      <div class="small">
-        Milestone: <span id="editorMsName" class="badge"></span>
-      </div>
-    </div>
-
-    <div class="row mt-8">
-      <div class="col">
-        <label>File Name</label>
-        <input type="text" id="fileName" placeholder="index.html" />
-      </div>
-      <div class="col">
-        <label>Actions</label>
-        <div class="row">
-          <button id="btnPreview" class="btn-secondary">Preview</button>
-          <button id="btnPushFile" class="btn-primary">Push Changes</button>
-        </div>
-      </div>
-    </div>
-
-    <div class="mt-8">
-      <label>File Contents</label>
-      <textarea id="fileContents" class="code-area" placeholder="Paste or type your code here..."></textarea>
-    </div>
-
-    <div class="mt-16">
-      <div class="tabs">
-        <div id="tabEdit" class="tab active">Edit</div>
-        <div id="tabPreview" class="tab">Preview</div>
-      </div>
-      <div id="editPane">
-        <div class="small">Editing <span id="editFileNameLabel" class="badge"></span></div>
-      </div>
-      <div id="previewPane" class="hidden">
-        <iframe id="previewFrame" class="preview-frame"></iframe>
-      </div>
-    </div>
-
-    <div class="mt-16 flex-between">
-      <button id="btnBackToAlmost" class="btn-ghost">Back</button>
-      <div class="small">
-        Future: AI Debug, AI Suggestions, GitHub Push, Rooms (live URL) will hook here.
-      </div>
-    </div>
-    <div id="fileError" class="danger"></div>
-  </div>
-
-  <!-- MILESTONE DETAIL VIEW -->
-  <div id="milestoneDetailView" class="card hidden">
-    <div class="flex-between">
-      <div>
-        <div class="title" id="detailMsTitle">Milestone</div>
-        <div class="subtitle" id="detailMsSubtitle"></div>
-      </div>
-      <div class="small">
-        <span id="detailMsVisibility" class="badge"></span>
-      </div>
-    </div>
-
-    <div class="mt-12">
-      <div class="tabs">
-        <div class="tab active">Code</div>
-        <div class="tab">Issues</div>
-        <div class="tab">More ▼</div>
-      </div>
-
-      <div class="row mt-8">
-        <div class="pill"><strong>0</strong> stars</div>
-        <div class="pill"><strong>0</strong> forks</div>
-        <div class="pill"><strong>0</strong> watching</div>
-        <div class="pill"><strong>1</strong> Branch</div>
-        <div class="pill"><strong>0</strong> Tags</div>
-      </div>
-
-      <div class="mt-12 small">
-        <strong>Public Milestone</strong> • Branch: <span class="badge">Origin</span>
-      </div>
-
-      <div class="mt-12">
-        <div class="small">Files (stored in Firebase for now)</div>
-        <div id="detailFilesList" class="list mt-8"></div>
-      </div>
-
-      <div class="mt-12">
-        <div class="small">Identity</div>
-        <div id="detailIdentity" class="mt-8 small"></div>
-      </div>
-
-      <div class="mt-16 flex-between">
-        <button id="btnBackToMuseumFromDetail" class="btn-ghost">Back to Museum</button>
-        <button id="btnOpenRoom" class="btn-secondary" disabled>Room (GitHub Pages) – backend needed</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- FOOTNOTE -->
-  <div class="small mt-16" style="color:#6b7280;">
-    Note: AI (Groq) and GitHub Pages integration require a backend that safely uses your API keys.
   </div>
 </div>
 
 <script>
-  // =========================
-  //  FIREBASE INITIALIZATION
-  // =========================
-  const firebaseConfig = {
-    apiKey: "AIzaSyCX70UNnwqrunBYhueywneHYwG46MdGZTc",
-    authDomain: "zedbangers-86dad.firebaseapp.com",
-    databaseURL: "https://zedbangers-86dad-default-rtdb.firebaseio.com",
-    projectId: "zedbangers-86dad",
-    storageBucket: "zedbangers-86dad.firebasestorage.app",
-    messagingSenderId: "1003063693888",
-    appId: "1:1003063693888:web:3a8d6763927d469b2ec5a5",
-    measurementId: "G-LMQM0Y39ZH"
-  };
-
-  firebase.initializeApp(firebaseConfig);
-  const auth = firebase.auth();
-  const db = firebase.database();
-
-  // =========================
-  //  DOM HELPERS
-  // =========================
-  const $ = (id) => document.getElementById(id);
-  const show = (id) => $(id).classList.remove("hidden");
-  const hide = (id) => $(id).classList.add("hidden");
-
-  let currentUser = null;
-  let currentMilestoneId = null;
-  let currentMilestoneData = null;
-  let milestonesCache = [];
-
-  // =========================
-  //  AUTH UI TOGGLING
-  // =========================
-  const tabLogin = $("tabLogin");
-  const tabSignup = $("tabSignup");
-  const loginForm = $("loginForm");
-  const signupForm = $("signupForm");
-
-  tabLogin.onclick = () => {
-    tabLogin.classList.add("active");
-    tabSignup.classList.remove("active");
-    show("loginForm");
-    hide("signupForm");
-  };
-
-  tabSignup.onclick = () => {
-    tabSignup.classList.add("active");
-    tabLogin.classList.remove("active");
-    show("signupForm");
-    hide("loginForm");
-  };
-
-  // =========================
-  //  AUTH LOGIC
-  // =========================
-  $("loginBtn").onclick = async () => {
-    $("loginError").textContent = "";
-    const email = $("loginEmail").value.trim();
-    const password = $("loginPassword").value.trim();
-    if (!email || !password) {
-      $("loginError").textContent = "Email and password are required.";
-      return;
-    }
-    try {
-      await auth.signInWithEmailAndPassword(email, password);
-    } catch (err) {
-      $("loginError").textContent = err.message;
-    }
-  };
-
-  $("signupBtn").onclick = async () => {
-    $("signupError").textContent = "";
-    const name = $("signupName").value.trim();
-    const age = $("signupAge").value.trim();
-    const sex = $("signupSex").value;
-    const country = $("signupCountry").value.trim();
-    const role = $("signupRole").value.trim();
-    const source = $("signupSource").value.trim();
-    const email = $("signupEmail").value.trim();
-    const password = $("signupPassword").value.trim();
-
-    if (!name || !age || !sex || !country || !role || !source || !email || !password) {
-      $("signupError").textContent = "All fields are required.";
-      return;
-    }
-
-    try {
-      const cred = await auth.createUserWithEmailAndPassword(email, password);
-      const uid = cred.user.uid;
-      await db.ref("users/" + uid).set({
-        name,
-        age,
-        sex,
-        country,
-        role,
-        source,
-        email,
-        createdAt: Date.now()
+  // Ensure preview updates when typing
+  document.addEventListener('DOMContentLoaded', () => {
+    const textarea = document.getElementById('fileContentArea');
+    if (textarea) {
+      textarea.addEventListener('input', () => {
+        if (typeof updatePreview === 'function') updatePreview();
       });
-    } catch (err) {
-      $("signupError").textContent = err.message;
-    }
-  };
-
-  $("logoutBtn").onclick = () => auth.signOut();
-
-  auth.onAuthStateChanged(async (user) => {
-    currentUser = user;
-    if (user) {
-      hide("authCard");
-      show("museumView");
-      show("logoutBtn");
-      $("currentUserEmail").textContent = user.email;
-      $("currentUserEmail").classList.remove("hidden");
-     </button>
-      </div>
-    </div>
-  </div>
-
-  <!-- FOOTNOTE -->
-  <div class="small mt-16" style="color:#6b7280;">
-    Note: AI (Groq) and GitHub Pages integration require a backend that safely uses your API keys.
-  </div>
-</div>
-
-<script>
-  // =========================
-  //  FIREBASE INITIALIZATION
-  // =========================
-  const firebaseConfig = {
-    apiKey: "AIzaSyCX70UNnwqrunBYhueywneHYwG46MdGZTc",
-    authDomain: "zedbangers-86dad.firebaseapp.com",
-    databaseURL: "https://zedbangers-86dad-default-rtdb.firebaseio.com",
-    projectId: "zedbangers-86dad",
-    storageBucket: "zedbangers-86dad.firebasestorage.app",
-    messagingSenderId: "1003063693888",
-    appId: "1:1003063693888:web:3a8d6763927d469b2ec5a5",
-    measurementId: "G-LMQM0Y39ZH"
-  };
-
-  firebase.initializeApp(firebaseConfig);
-  const auth = firebase.auth();
-  const db = firebase.database();
-
-  // =========================
-  //  DOM HELPERS
-  // =========================
-  const $ = (id) => document.getElementById(id);
-  const show = (id) => $(id).classList.remove("hidden");
-  const hide = (id) => $(id).classList.add("hidden");
-
-  let currentUser = null;
-  let currentMilestoneId = null;
-  let currentMilestoneData = null;
-  let milestonesCache = [];
-
-  // =========================
-  //  AUTH UI TOGGLING
-  // =========================
-  const tabLogin = $("tabLogin");
-  const tabSignup = $("tabSignup");
-  const loginForm = $("loginForm");
-  const signupForm = $("signupForm");
-
-  tabLogin.onclick = () => {
-    tabLogin.classList.add("active");
-    tabSignup.classList.remove("active");
-    show("loginForm");
-    hide("signupForm");
-  };
-
-  tabSignup.onclick = () => {
-    tabSignup.classList.add("active");
-    tabLogin.classList.remove("active");
-    show("signupForm");
-    hide("loginForm");
-  };
-
-  // =========================
-  //  AUTH LOGIC
-  // =========================
-  $("loginBtn").onclick = async () => {
-    $("loginError").textContent = "";
-    const email = $("loginEmail").value.trim();
-    const password = $("loginPassword").value.trim();
-    if (!email || !password) {
-      $("loginError").textContent = "Email and password are required.";
-      return;
-    }
-    try {
-      await auth.signInWithEmailAndPassword(email, password);
-    } catch (err) {
-      $("loginError").textContent = err.message;
-    }
-  };
-
-  $("signupBtn").onclick = async () => {
-    $("signupError").textContent = "";
-    const name = $("signupName").value.trim();
-    const age = $("signupAge").value.trim();
-    const sex = $("signupSex").value;
-    const country = $("signupCountry").value.trim();
-    const role = $("signupRole").value.trim();
-    const source = $("signupSource").value.trim();
-    const email = $("signupEmail").value.trim();
-    const password = $("signupPassword").value.trim();
-
-    if (!name || !age || !sex || !country || !role || !source || !email || !password) {
-      $("signupError").textContent = "All fields are required.";
-      return;
-    }
-
-    try {
-      const cred = await auth.createUserWithEmailAndPassword(email, password);
-      const uid = cred.user.uid;
-      await db.ref("users/" + uid).set({
-        name,
-        age,
-        sex,
-        country,
-        role,
-        source,
-        email,
-        createdAt: Date.now()
-      });
-    } catch (err) {
-      $("signupError").textContent = err.message;
-    }
-  };
-
-  $("logoutBtn").onclick = () => auth.signOut();
-
-  auth.onAuthStateChanged(async (user) => {
-    currentUser = user;
-    if (user) {
-      hide("authCard");
-      show("museumView");
-      show("logoutBtn");
-      $("currentUserEmail").textContent = user.email;
-      $("currentUserEmail").classList.remove("hidden");
-      loadMilestones();
-    } else {
-      show("authCard");
-      hide("museumView");
-      hide("createMilestoneView");
-      hide("almostDoneView");
-      hide("fileEditorView");
-      hide("milestoneDetailView");
-      hide("logoutBtn");
-      $("currentUserEmail").classList.add("hidden");
-      $("currentUserEmail").textContent = "";
-      milestonesCache = [];
-      renderMilestones();
     }
   });
-
-  // =========================
-  //  MILESTONES
-  // =========================
-  $("btnNewMilestone").onclick = () => {
-    hide("museumView");
-    show("createMilestoneView");
-    $("msName").value = "";
-    $("msDescription").value = "";
-    $("msIdentity").value = "";
-    $("msVisibility").value = "public";
-    $("createMsError").textContent = "";
-  };
-
-  $("btnCancelCreateMs").onclick = () => {
-    hide("createMilestoneView");
-    show("museumView");
-  };
-
-  $("btnPublishMs").onclick = async () => {
-    $("createMsError").textContent = "";
-    if (!currentUser) return;
-
-    const name = $("msName").value.trim();
-    const description = $("msDescription").value.trim();
-    const identity = $("msIdentity").value.trim();
-    const visibility = $("msVisibility").value;
-
-    if (!name) {
-      $("createMsError").textContent = "Milestone name is required.";
-      return;
-    }
-
-    try {
-      const ref = db.ref("milestones").push();
-      const id = ref.key;
-      const data = {
-        id,
-        ownerUid: currentUser.uid,
-        ownerEmail: currentUser.email,
-        name,
-        description,
-        identity,
-        visibility,
-        createdAt: Date.now(),
-        updatedAt: Date.now()
-      };
-      await ref.set(data);
-      currentMilestoneId = id;
-      currentMilestoneData = data;
-      $("currentMsNameLabel").textContent = name;
-      hide("createMilestoneView");
-      show("almostDoneView");
-      loadMilestones();
-    } catch (err) {
-      $("createMsError").textContent = err.message;
-    }
-  };
-
-  async function loadMilestones() {
-    if (!currentUser) return;
-    const snap = await db.ref("milestones").orderByChild("ownerUid").equalTo(currentUser.uid).once("value");
-    const val = snap.val() || {};
-    milestonesCache = Object.values(val);
-    renderMilestones();
-  }
-
-  function renderMilestones() {
-    const list = $("milestoneList");
-    list.innerHTML = "";
-    const search = $("searchMilestones").value.trim().toLowerCase();
-    let filtered = milestonesCache;
-    if (search) {
-      filtered = milestonesCache.filter(m =>
-        (m.name || "").toLowerCase().includes(search) ||
-        (m.description || "").toLowerCase().includes(search)
-      );
-    }
-
-    $("statMilestones").textContent = milestonesCache.length;
-    $("statPublic").textContent = milestonesCache.filter(m => m.visibility === "public").length;
-    $("statPrivate").textContent = milestonesCache.filter(m => m.visibility === "private").length;
-
-    if (!filtered.length) {
-      show("noMilestones");
-      return;
-    }
-    hide("noMilestones");
-
-    filtered.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-
-    filtered.forEach(m => {
-      const div = document.createElement("div");
-      div.className = "list-item";
-      div.onclick = () => openMilestoneDetail(m.id);
-      div.innerHTML = `
-        <div class="flex-between">
-          <div>
-            <div class="list-title">${m.name}</div>
-            <div class="list-sub">${m.description || "No description"}</div>
-          </div>
-          <div>
-            <span class="badge">${m.visibility === "public" ? "Public" : "Private"}</span>
-          </div>
-        </div>
-      `;
-      list.appendChild(div);
-    });
-  }
-
-  $("searchMilestones").oninput = () => renderMilestones();
-
-  // =========================
-  //  ALMOST DONE VIEW
-  // =========================
-  $("btnBackToMuseumFromAlmost").onclick = () => {
-    hide("almostDoneView");
-    show("museumView");
-  };
-
-  $("btnCreateNewFile").onclick = () => {
-    if (!currentMilestoneData) return;
-    hide("almostDoneView");
-    openFileEditor(currentMilestoneData);
-  };
-
-  // =========================
-  //  FILE EDITOR
-  // =========================
-  function openFileEditor(msData) {
-    currentMilestoneId = msData.id;
-    currentMilestoneData = msData;
-    hide("museumView");
-    hide("milestoneDetailView");
-    show("fileEditorView");
-    $("editorMsName").textContent = msData.name;
-    $("fileName").value = "index.html";
-    $("fileContents").value = "";
-    $("editFileNameLabel").textContent = "index.html";
-    $("fileError").textContent = "";
-    show("editPane");
-    hide("previewPane");
-    $("tabEdit").classList.add("active");
-    $("tabPreview").classList.remove("active");
-  }
-
-  $("tabEdit").onclick = () => {
-    $("tabEdit").classList.add("active");
-    $("tabPreview").classList.remove("active");
-    show("editPane");
-    hide("previewPane");
-  };
-
-  $("tabPreview").onclick = () => {
-    $("tabPreview").classList.add("active");
-    $("tabEdit").classList.remove("active");
-    hide("editPane");
-    show("previewPane");
-    renderPreview();
-  };
-
-  $("btnPreview").onclick = () => {
-    renderPreview();
-    $("tabPreview").click();
-  };
-
-  function renderPreview() {
-    const code = $("fileContents").value;
-    const iframe = $("previewFrame");
-    const doc = iframe.contentDocument || iframe.contentWindow.document;
-    doc.open();
-    doc.write(code);
-    doc.close();
-  }
-
-  $("fileName").oninput = () => {
-    $("editFileNameLabel").textContent = $("fileName").value || "untitled";
-  };
-
-  $("btnPushFile").onclick = async () => {
-    $("fileError").textContent = "";
-    if (!currentUser || !currentMilestoneId) {
-      $("fileError").textContent = "No milestone selected.";
-      return;
-    }
-    const fileName = $("fileName").value.trim();
-    const contents = $("fileContents").value;
-    if (!fileName) {
-      $("fileError").textContent = "File name is required.";
-      return;
-    }
-    try {
-      const fileRef = db.ref("files/" + currentMilestoneId + "/" + encodeURIComponent(fileName));
-      await fileRef.set({
-        fileName,
-        contents,
-        updatedAt: Date.now()
-      });
-      await db.ref("milestones/" + currentMilestoneId + "/updatedAt").set(Date.now());
-      $("fileError").textContent = "File pushed to Origin (Firebase). GitHub integration will connect via backend.";
-      loadMilestones();
-    } catch (err) {
-      $("fileError").textContent = err.message;
-    }
-  };
-
-  $("btnBackToAlmost").onclick = () => {
-    hide("fileEditorView");
-    show("almostDoneView");
-  };
-
-  // =========================
-  //  MILESTONE DETAIL
-  // =========================
-  async function openMilestoneDetail(id) {
-    const snap = await db.ref("milestones/" + id).once("value");
-    const ms = snap.val();
-    if (!ms) return;
-    currentMilestoneId = id;
-    currentMilestoneData = ms;
-
-    hide("museumView");
-    hide("almostDoneView");
-    hide("fileEditorView");
-    show("milestoneDetailView");
-
-    $("detailMsTitle").textContent = ms.name;
-    $("detailMsSubtitle").textContent = ms.description || "No description";
-    $("detailMsVisibility").textContent = ms.visibility === "public" ? "Public Milestone" : "Private Milestone";
-    $("detailIdentity").textContent = ms.identity || "No Identity added yet.";
-
-    const filesSnap = await db.ref("files/" + id).once("value");
-    const filesVal = filesSnap.val() || {};
-    const filesList = $("detailFilesList");
-    filesList.innerHTML = "";
-    const filesArr = Object.values(filesVal);
-    if (!filesArr.length) {
-      const div = document.createElement("div");
-      div.className = "list-item";
-      div.textContent = "No files yet. Open editor to create one.";
-      filesList.appendChild(div);
-    } else {
-      filesArr.forEach(f => {
-        const div = document.createElement("div");
-        div.className = "list-item";
-        div.innerHTML = `
-          <div class="flex-between">
-            <div>
-              <div class="list-title">${f.fileName}</div>
-              <div class="list-sub">Updated ${new Date(f.updatedAt || 0).toLocaleString()}</div>
-            </div>
-            <div>
-              <button class="btn-secondary small">Open</button>
-            </div>
-          </div>
-        `;
-        div.querySelector("button").onclick = () => {
-          openFileEditor(ms);
-          $("fileName").value = f.fileName;
-          $("editFileNameLabel").textContent = f.fileName;
-          $("fileContents").value = f.contents || "";
-        };
-        filesList.appendChild(div);
-      });
-    }
-  }
-
-  $("btnBackToMuseumFromDetail").onclick = () => {
-    hide("milestoneDetailView");
-    show("museumView");
-  };
-
-  // =========================
-  //  PLACEHOLDERS FOR AI & GITHUB
-  // =========================
-  /*
-    IMPORTANT:
-
-    - Do NOT put your Groq API key or GitHub PAT directly in this file.
-    - Instead, create a backend (Node.js, Cloud Functions, etc.) with endpoints like:
-
-      POST /ai/debug
-      POST /github/create-milestone
-      POST /github/push-file
-      POST /github/enable-pages
-
-    - This frontend can call those endpoints with fetch(), e.g.:
-
-      fetch("https://your-backend.com/ai/debug", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code: contents, fileName, milestoneId: currentMilestoneId })
-      })
-
-    - Your backend will safely use:
-        - Groq API key
-        - GitHub PAT
-      and return results to the frontend.
-
-    - That’s where you plug in:
-        - Llama 3.1 8B (Groq)
-        - GitHub Pages live URL generation
-  */
 </script>
 </body>
 </html>
