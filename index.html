@@ -2,654 +2,603 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>Magic Lab · mini GitHub</title>
-  <!-- Tailwind CSS -->
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Magic Lab · Build like a wizard</title>
+  <!-- Tailwind + Inter font -->
   <script src="https://cdn.tailwindcss.com"></script>
-  <!-- Firebase SDK -->
-  <script type="module">
-    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-    import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-    import { getDatabase, ref, set, get, child, push, update, onValue } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
-    
-    // Your Firebase configuration
-    const firebaseConfig = {
-      apiKey: "AIzaSyCX70UNnwqrunBYhueywneHYwG46MdGZTc",
-      authDomain: "zedbangers-86dad.firebaseapp.com",
-      databaseURL: "https://zedbangers-86dad-default-rtdb.firebaseio.com",
-      projectId: "zedbangers-86dad",
-      storageBucket: "zedbangers-86dad.firebasestorage.app",
-      messagingSenderId: "1003063693888",
-      appId: "1:1003063693888:web:3a8d6763927d469b2ec5a5",
-      measurementId: "G-LMQM0Y39ZH"
-    };
-
-    const app = initializeApp(firebaseConfig);
-    const auth = getAuth(app);
-    const db = getDatabase(app);
-
-    // Groq API Key (baked in)
-    const GROQ_API_KEY = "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";
-    // GitHub PAT (baked in)
-    const GITHUB_PAT = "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";
-
-    // ---------- Global State ----------
-    let currentUser = null;
-    let userProfile = null;
-    let currentScreen = 'auth'; // auth, museum, createMillstone, millstoneDetail, editFile, roomSettings
-    let selectedMillstone = null;
-    let editingFileContent = '';
-    let editingFilePath = 'index.html';
-
-    // ---------- Helper Functions ----------
-    function showScreen(screenId) {
-      document.querySelectorAll('.screen').forEach(s => s.classList.add('hidden'));
-      document.getElementById(screenId).classList.remove('hidden');
-      currentScreen = screenId;
-    }
-
-    function showToast(msg, isError = false) {
-      const toast = document.createElement('div');
-      toast.className = `fixed bottom-5 left-1/2 transform -translate-x-1/2 px-4 py-2 rounded-lg text-white text-sm z-50 ${isError ? 'bg-red-600' : 'bg-green-600'}`;
-      toast.innerText = msg;
-      document.body.appendChild(toast);
-      setTimeout(() => toast.remove(), 3000);
-    }
-
-    async function githubAPI(endpoint, method = 'GET', body = null) {
-      const base = 'https://api.github.com';
-      const res = await fetch(`${base}${endpoint}`, {
-        method,
-        headers: {
-          'Authorization': `token ${GITHUB_PAT}`,
-          'Accept': 'application/vnd.github.v3+json',
-          'Content-Type': 'application/json'
-        },
-        body: body ? JSON.stringify(body) : undefined
-      });
-      if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.message || 'GitHub API error');
-      }
-      return res.json();
-    }
-
-    // ---------- Auth & Profile ----------
-    window.signup = async () => {
-      const email = document.getElementById('signupEmail').value;
-      const pass = document.getElementById('signupPassword').value;
-      const name = document.getElementById('signupName').value;
-      const age = document.getElementById('signupAge').value;
-      const sex = document.getElementById('signupSex').value;
-      const country = document.getElementById('signupCountry').value;
-      const occupation = document.getElementById('signupOccupation').value;
-      const heard = document.getElementById('signupHeard').value;
-      
-      try {
-        const cred = await createUserWithEmailAndPassword(auth, email, pass);
-        const user = cred.user;
-        await set(ref(db, `users/${user.uid}/profile`), {
-          name, age, sex, country, occupation, heard, email
-        });
-        showToast('Account created! Welcome to Magic Lab');
-        // will auto trigger onAuthStateChanged
-      } catch (e) {
-        showToast(e.message, true);
-      }
-    };
-
-    window.login = async () => {
-      const email = document.getElementById('loginEmail').value;
-      const pass = document.getElementById('loginPassword').value;
-      try {
-        await signInWithEmailAndPassword(auth, email, pass);
-        showToast('Logged in');
-      } catch (e) {
-        showToast(e.message, true);
-      }
-    };
-
-    window.logout = async () => {
-      await signOut(auth);
-      currentUser = null;
-      userProfile = null;
-      showScreen('auth');
-    };
-
-    // ---------- Museum (Home) ----------
-    async function loadMuseum() {
-      if (!currentUser) return;
-      // Fetch user profile
-      const snap = await get(child(ref(db), `users/${currentUser.uid}/profile`));
-      if (snap.exists()) userProfile = snap.val();
-      document.getElementById('museumUserName').innerText = userProfile?.name || currentUser.email;
-      
-      // Fetch user's millstones from Firebase
-      const millstonesRef = ref(db, `users/${currentUser.uid}/millstones`);
-      onValue(millstonesRef, (snap) => {
-        const container = document.getElementById('millstoneList');
-        container.innerHTML = '';
-        if (!snap.exists()) {
-          container.innerHTML = '<p class="text-gray-500 text-center py-8">No millstones yet. Create your first one!</p>';
-          return;
-        }
-        const millstones = snap.val();
-        Object.entries(millstones).forEach(([id, m]) => {
-          const card = document.createElement('div');
-          card.className = 'bg-white rounded-xl shadow p-4 border border-gray-200 hover:shadow-md transition';
-          card.innerHTML = `
-            <div class="flex justify-between items-start">
-              <div>
-                <h3 class="font-semibold text-lg">${m.name}</h3>
-                <p class="text-gray-600 text-sm">${m.description || 'No description'}</p>
-                <p class="text-xs text-gray-400 mt-1">Updated ${new Date(m.updatedAt).toLocaleString()}</p>
-              </div>
-              <span class="bg-purple-100 text-purple-800 text-xs px-2 py-1 rounded-full">${m.visibility || 'public'}</span>
-            </div>
-            <div class="mt-3 flex gap-2">
-              <button onclick="viewMillstone('${id}')" class="text-sm bg-gray-100 px-3 py-1 rounded hover:bg-gray-200">View</button>
-              <button onclick="openRoomSettings('${id}')" class="text-sm bg-indigo-50 text-indigo-700 px-3 py-1 rounded hover:bg-indigo-100">Room</button>
-            </div>
-          `;
-          container.appendChild(card);
-        });
-      });
-    }
-
-    window.viewMillstone = (id) => {
-      selectedMillstone = id;
-      fetchMillstoneDetail(id);
-    };
-
-    async function fetchMillstoneDetail(id) {
-      const snap = await get(child(ref(db), `users/${currentUser.uid}/millstones/${id}`));
-      if (!snap.exists()) return;
-      const m = snap.val();
-      selectedMillstone = { id, ...m };
-      
-      // Fill UI
-      document.getElementById('detailName').innerText = m.name;
-      document.getElementById('detailDesc').innerText = m.description || '';
-      document.getElementById('detailVisibility').innerText = m.visibility || 'public';
-      document.getElementById('detailUpdated').innerText = new Date(m.updatedAt).toLocaleString();
-      document.getElementById('detailRepoUrl').href = m.html_url || '#';
-      document.getElementById('detailRepoUrl').innerText = m.full_name || '';
-      
-      // Files list
-      const filesDiv = document.getElementById('detailFiles');
-      filesDiv.innerHTML = '';
-      if (m.files) {
-        Object.entries(m.files).forEach(([path, file]) => {
-          const row = document.createElement('div');
-          row.className = 'flex items-center justify-between py-2 border-b';
-          row.innerHTML = `
-            <span class="font-mono text-sm">${path}</span>
-            <button onclick="editFile('${id}', '${path}')" class="text-blue-600 text-sm">Edit</button>
-          `;
-          filesDiv.appendChild(row);
-        });
-      }
-      
-      // Identity
-      const identityDiv = document.getElementById('detailIdentity');
-      if (m.identity) {
-        identityDiv.innerHTML = `<p class="text-gray-700">${m.identity}</p>`;
-      } else {
-        identityDiv.innerHTML = `<button onclick="addIdentity('${id}')" class="text-blue-600">+ Add an Identity</button>`;
-      }
-      
-      showScreen('millstoneDetail');
-    }
-
-    window.createMillstone = () => {
-      document.getElementById('millstoneName').value = '';
-      document.getElementById('millstoneDesc').value = '';
-      document.getElementById('millstoneVisibility').value = 'public';
-      document.getElementById('millstoneIdentity').value = '';
-      showScreen('createMillstone');
-    };
-
-    window.publishMillstone = async () => {
-      const name = document.getElementById('millstoneName').value.trim();
-      const desc = document.getElementById('millstoneDesc').value.trim();
-      const visibility = document.getElementById('millstoneVisibility').value;
-      const identity = document.getElementById('millstoneIdentity').value.trim();
-      
-      if (!name) return showToast('Millstone name required', true);
-      
-      showToast('Creating millstone on GitHub...');
-      try {
-        // Create repo via GitHub API
-        const repoName = `MagicLab-${currentUser.uid.slice(0,6)}-${name.replace(/\s+/g, '-')}-${Date.now()}`;
-        const repo = await githubAPI('/user/repos', 'POST', {
-          name: repoName,
-          description: desc,
-          private: visibility === 'private',
-          auto_init: true
-        });
-        
-        // If identity provided, create Identity.md
-        if (identity) {
-          await githubAPI(`/repos/${repo.owner.login}/${repo.name}/contents/Identity.md`, 'PUT', {
-            message: 'Add Identity',
-            content: btoa(unescape(encodeURIComponent(identity)))
-          });
-        }
-        
-        // Save to Firebase
-        const millstoneRef = push(ref(db, `users/${currentUser.uid}/millstones`));
-        const millstoneData = {
-          name,
-          description: desc,
-          visibility,
-          identity,
-          githubRepo: repo.name,
-          full_name: repo.full_name,
-          html_url: repo.html_url,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-          files: {}
-        };
-        await set(millstoneRef, millstoneData);
-        
-        showToast('Millstone published! Now add files.');
-        selectedMillstone = { id: millstoneRef.key, ...millstoneData };
-        // Go to file addition screen
-        document.getElementById('addFilesMillstoneName').innerText = name;
-        showScreen('addFilesAfterCreate');
-      } catch (e) {
-        showToast(e.message, true);
-      }
-    };
-
-    window.createNewFileAfterCreate = () => {
-      editingFilePath = 'index.html';
-      editingFileContent = '';
-      document.getElementById('fileNameInput').value = 'index.html';
-      document.getElementById('fileContentArea').value = '';
-      document.getElementById('previewFrame').srcdoc = '';
-      showScreen('editFile');
-    };
-
-    window.importFileFromDevice = () => {
-      const input = document.createElement('input');
-      input.type = 'file';
-      input.onchange = async (e) => {
-        const file = e.target.files[0];
-        if (!file) return;
-        const content = await file.text();
-        editingFilePath = file.name;
-        editingFileContent = content;
-        document.getElementById('fileNameInput').value = file.name;
-        document.getElementById('fileContentArea').value = content;
-        updatePreview();
-        showScreen('editFile');
-      };
-      input.click();
-    };
-
-    window.editFile = (millstoneId, path) => {
-      selectedMillstone = { id: millstoneId };
-      // fetch file content from GitHub
-      get(child(ref(db), `users/${currentUser.uid}/millstones/${millstoneId}`)).then(snap => {
-        const m = snap.val();
-        selectedMillstone = { id: millstoneId, ...m };
-        const content = m.files?.[path]?.content || '';
-        editingFilePath = path;
-        editingFileContent = content;
-        document.getElementById('fileNameInput').value = path;
-        document.getElementById('fileContentArea').value = content;
-        updatePreview();
-        showScreen('editFile');
-      });
-    };
-
-    window.updatePreview = () => {
-      const content = document.getElementById('fileContentArea').value;
-      editingFileContent = content;
-      document.getElementById('previewFrame').srcdoc = content;
-    };
-
-    window.pushFileChanges = async () => {
-      if (!selectedMillstone) return;
-      const path = document.getElementById('fileNameInput').value.trim();
-      const content = document.getElementById('fileContentArea').value;
-      if (!path) return showToast('File name required', true);
-      
-      showToast('Pushing to Origin...');
-      try {
-        const m = selectedMillstone;
-        const repoFull = m.full_name;
-        
-        // Check if file exists to get SHA
-        let sha = null;
-        try {
-          const existing = await githubAPI(`/repos/${repoFull}/contents/${path}`);
-          sha = existing.sha;
-        } catch (e) {}
-        
-        await githubAPI(`/repos/${repoFull}/contents/${path}`, 'PUT', {
-          message: `Update ${path} via Magic Lab`,
-          content: btoa(unescape(encodeURIComponent(content))),
-          sha
-        });
-        
-        // Update firebase
-        const updates = {};
-        updates[`users/${currentUser.uid}/millstones/${m.id}/files/${path}`] = { content, updatedAt: new Date().toISOString() };
-        updates[`users/${currentUser.uid}/millstones/${m.id}/updatedAt`] = new Date().toISOString();
-        await update(ref(db), updates);
-        
-        showToast('Changes pushed to Origin');
-        if (currentScreen === 'editFile') {
-          showScreen('millstoneDetail');
-          fetchMillstoneDetail(m.id);
-        }
-      } catch (e) {
-        showToast(e.message, true);
-      }
-    };
-
-    window.openRoomSettings = (id) => {
-      selectedMillstone = id;
-      get(child(ref(db), `users/${currentUser.uid}/millstones/${id}`)).then(snap => {
-        const m = snap.val();
-        selectedMillstone = { id, ...m };
-        document.getElementById('roomRepoName').innerText = m.full_name;
-        document.getElementById('roomStatus').innerText = m.pagesUrl ? 'Live' : 'Not deployed';
-        document.getElementById('roomUrl').innerHTML = m.pagesUrl ? `<a href="${m.pagesUrl}" target="_blank" class="text-blue-600">${m.pagesUrl}</a>` : '—';
-        showScreen('roomSettings');
-      });
-    };
-
-    window.enableGitHubPages = async () => {
-      if (!selectedMillstone) return;
-      showToast('Enabling Room (GitHub Pages)...');
-      try {
-        const m = selectedMillstone;
-        await githubAPI(`/repos/${m.full_name}/pages`, 'POST', {
-          source: { branch: 'main', path: '/' }
-        });
-        // Wait a moment and get the URL
-        setTimeout(async () => {
-          const pages = await githubAPI(`/repos/${m.full_name}/pages`);
-          const url = pages.html_url;
-          await update(ref(db), {
-            [`users/${currentUser.uid}/millstones/${m.id}/pagesUrl`]: url
-          });
-          document.getElementById('roomStatus').innerText = 'Live';
-          document.getElementById('roomUrl').innerHTML = `<a href="${url}" target="_blank" class="text-blue-600">${url}</a>`;
-          showToast('Room is live!');
-        }, 3000);
-      } catch (e) {
-        showToast(e.message, true);
-      }
-    };
-
-    // AI Features (Groq)
-    window.aiDebug = async () => {
-      const code = document.getElementById('fileContentArea').value;
-      if (!code) return showToast('No code to debug', true);
-      showToast('AI analyzing...');
-      try {
-        const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${GROQ_API_KEY}`,
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({
-            model: 'llama3-8b-8192',
-            messages: [
-              { role: 'system', content: 'You are an expert web developer. Find bugs and suggest fixes for the provided HTML/CSS/JS code. Be concise.' },
-              { role: 'user', content: `Debug this code:\n${code}` }
-            ],
-            temperature: 0.2
-          })
-        });
-        const data = await res.json();
-        const reply = data.choices[0].message.content;
-        document.getElementById('aiResponse').innerText = reply;
-        document.getElementById('aiModal').classList.remove('hidden');
-      } catch (e) {
-        showToast('AI error: ' + e.message, true);
-      }
-    };
-
-    window.closeAiModal = () => {
-      document.getElementById('aiModal').classList.add('hidden');
-    };
-
-    // Initialize auth state
-    onAuthStateChanged(auth, (user) => {
-      currentUser = user;
-      if (user) {
-        loadMuseum();
-        showScreen('museum');
-      } else {
-        showScreen('auth');
-      }
-    });
-
-    // Make functions global
-    window.viewMillstone = viewMillstone;
-    window.createMillstone = createMillstone;
-    window.publishMillstone = publishMillstone;
-    window.createNewFileAfterCreate = createNewFileAfterCreate;
-    window.importFileFromDevice = importFileFromDevice;
-    window.editFile = editFile;
-    window.updatePreview = updatePreview;
-    window.pushFileChanges = pushFileChanges;
-    window.openRoomSettings = openRoomSettings;
-    window.enableGitHubPages = enableGitHubPages;
-    window.aiDebug = aiDebug;
-    window.closeAiModal = closeAiModal;
-  </script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   <style>
-    .screen { transition: opacity 0.2s; }
-    .hidden { display: none !important; }
+    * { font-family: 'Inter', sans-serif; }
+    body { background: #f8fafc; }
+    .glass-card {
+      background: rgba(255, 255, 255, 0.85);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border: 1px solid rgba(255, 255, 255, 0.3);
+    }
+    .sidebar-icon {
+      transition: all 0.2s ease;
+    }
+    .sidebar-icon:hover {
+      background: #eef2ff;
+      color: #4f46e5;
+    }
+    .pulse-ring {
+      animation: pulse 2s infinite;
+    }
+    @keyframes pulse {
+      0% { box-shadow: 0 0 0 0 rgba(79, 70, 229, 0.4); }
+      70% { box-shadow: 0 0 0 10px rgba(79, 70, 229, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(79, 70, 229, 0); }
+    }
+    .file-row:hover { background: #f1f5f9; }
+    .tab-active {
+      border-bottom: 2px solid #4f46e5;
+      color: #4f46e5;
+      font-weight: 500;
+    }
   </style>
 </head>
-<body class="bg-gray-50 text-gray-900">
+<body class="text-gray-800 antialiased">
 
-<!-- AI Modal -->
-<div id="aiModal" class="hidden fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-  <div class="bg-white rounded-xl max-w-2xl w-full max-h-[80vh] overflow-auto p-6">
-    <div class="flex justify-between items-center mb-4">
-      <h3 class="text-xl font-bold">🧠 Magic AI (Groq)</h3>
-      <button onclick="closeAiModal()" class="text-gray-500 text-2xl">&times;</button>
-    </div>
-    <div id="aiResponse" class="prose prose-sm whitespace-pre-wrap"></div>
+<!-- Global Loading Overlay -->
+<div id="globalLoader" class="hidden fixed inset-0 bg-black/30 backdrop-blur-sm z-50 flex items-center justify-center">
+  <div class="bg-white rounded-2xl p-8 flex flex-col items-center shadow-2xl">
+    <div class="w-10 h-10 border-4 border-indigo-500 border-t-transparent rounded-full animate-spin mb-4"></div>
+    <p class="text-gray-700 font-medium" id="loaderMessage">Casting spell...</p>
   </div>
 </div>
 
-<!-- AUTH SCREEN -->
-<div id="auth" class="screen min-h-screen flex items-center justify-center p-4">
-  <div class="bg-white rounded-2xl shadow-xl p-8 w-full max-w-md">
-    <h1 class="text-3xl font-bold text-center mb-2">✨ Magic Lab</h1>
-    <p class="text-gray-500 text-center mb-6">Your mini GitHub</p>
-    
-    <!-- Tabs -->
-    <div class="flex border-b mb-6">
-      <button class="flex-1 py-2 font-medium text-purple-600 border-b-2 border-purple-600" id="tabLoginBtn" onclick="document.getElementById('loginForm').classList.remove('hidden'); document.getElementById('signupForm').classList.add('hidden'); this.classList.add('text-purple-600','border-purple-600'); document.getElementById('tabSignupBtn').classList.remove('text-purple-600','border-purple-600'); document.getElementById('tabSignupBtn').classList.add('text-gray-500')">Login</button>
-      <button class="flex-1 py-2 font-medium text-gray-500" id="tabSignupBtn" onclick="document.getElementById('signupForm').classList.remove('hidden'); document.getElementById('loginForm').classList.add('hidden'); this.classList.add('text-purple-600','border-purple-600'); document.getElementById('tabLoginBtn').classList.remove('text-purple-600','border-purple-600'); document.getElementById('tabLoginBtn').classList.add('text-gray-500')">Sign Up</button>
+<!-- Toast Container -->
+<div id="toastContainer" class="fixed bottom-6 right-6 z-50 flex flex-col gap-2"></div>
+
+<!-- ---------- AUTH SCREEN (Modern) ---------- -->
+<div id="authScreen" class="min-h-screen flex items-center justify-center p-4 bg-gradient-to-br from-indigo-100 via-purple-50 to-pink-100">
+  <div class="glass-card w-full max-w-md rounded-3xl shadow-2xl p-8 border border-white/50">
+    <div class="text-center mb-8">
+      <div class="inline-flex items-center justify-center w-16 h-16 bg-indigo-600 rounded-2xl shadow-lg mb-4">
+        <span class="text-3xl">✨</span>
+      </div>
+      <h1 class="text-3xl font-bold bg-gradient-to-r from-indigo-600 to-purple-600 bg-clip-text text-transparent">Magic Lab</h1>
+      <p class="text-gray-500 mt-1">Your enchanted code forge</p>
     </div>
     
-    <!-- Login Form -->
-    <div id="loginForm">
-      <input id="loginEmail" type="email" placeholder="Email" class="w-full p-3 border rounded-lg mb-3">
-      <input id="loginPassword" type="password" placeholder="Password" class="w-full p-3 border rounded-lg mb-4">
-      <button onclick="login()" class="w-full bg-purple-600 text-white py-3 rounded-lg font-medium hover:bg-purple-700">Enter Museum</button>
+    <div class="flex bg-gray-100 p-1 rounded-xl mb-6">
+      <button id="tabLogin" class="flex-1 py-2.5 rounded-lg font-medium transition-all data-[active=true]:bg-white data-[active=true]:shadow">Login</button>
+      <button id="tabSignup" class="flex-1 py-2.5 rounded-lg font-medium transition-all data-[active=true]:bg-white data-[active=true]:shadow">Sign Up</button>
     </div>
     
-    <!-- Signup Form -->
-    <div id="signupForm" class="hidden">
-      <input id="signupEmail" type="email" placeholder="Email" class="w-full p-3 border rounded-lg mb-3">
-      <input id="signupPassword" type="password" placeholder="Password" class="w-full p-3 border rounded-lg mb-3">
-      <input id="signupName" placeholder="Full Name" class="w-full p-3 border rounded-lg mb-3">
-      <input id="signupAge" type="number" placeholder="Age" class="w-full p-3 border rounded-lg mb-3">
-      <select id="signupSex" class="w-full p-3 border rounded-lg mb-3">
+    <form id="loginForm" onsubmit="return false;" class="space-y-4">
+      <input id="loginEmail" type="email" placeholder="Email" class="w-full p-3.5 bg-white/80 border border-gray-200 rounded-xl focus:ring-2 focus:ring-indigo-400 outline-none">
+      <input id="loginPassword" type="password" placeholder="Password" class="w-full p-3.5 bg-white/80 border border-gray-200 rounded-xl focus:ring-2 focus:ring-indigo-400 outline-none">
+      <button onclick="handleLogin()" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-3.5 rounded-xl shadow-lg shadow-indigo-200 transition pulse-ring">Enter Museum</button>
+    </form>
+    
+    <form id="signupForm" onsubmit="return false;" class="hidden space-y-4">
+      <input id="signupEmail" type="email" placeholder="Email" class="w-full p-3.5 bg-white/80 border border-gray-200 rounded-xl focus:ring-2 focus:ring-indigo-400 outline-none">
+      <input id="signupPassword" type="password" placeholder="Password" class="w-full p-3.5 bg-white/80 border border-gray-200 rounded-xl focus:ring-2 focus:ring-indigo-400 outline-none">
+      <input id="signupName" placeholder="Full Name" class="w-full p-3.5 bg-white/80 border border-gray-200 rounded-xl">
+      <input id="signupAge" type="number" placeholder="Age" class="w-full p-3.5 bg-white/80 border border-gray-200 rounded-xl">
+      <select id="signupSex" class="w-full p-3.5 bg-white/80 border border-gray-200 rounded-xl">
         <option>Male</option><option>Female</option><option>Other</option>
       </select>
-      <input id="signupCountry" placeholder="Country" class="w-full p-3 border rounded-lg mb-3">
-      <input id="signupOccupation" placeholder="What do you do?" class="w-full p-3 border rounded-lg mb-3">
-      <input id="signupHeard" placeholder="How did you hear about Magic Lab?" class="w-full p-3 border rounded-lg mb-4">
-      <button onclick="signup()" class="w-full bg-purple-600 text-white py-3 rounded-lg font-medium hover:bg-purple-700">Create Account & Enter</button>
-    </div>
+      <input id="signupCountry" placeholder="Country" class="w-full p-3.5 bg-white/80 border border-gray-200 rounded-xl">
+      <input id="signupOccupation" placeholder="What do you do?" class="w-full p-3.5 bg-white/80 border border-gray-200 rounded-xl">
+      <input id="signupHeard" placeholder="How did you hear about Magic Lab?" class="w-full p-3.5 bg-white/80 border border-gray-200 rounded-xl">
+      <button onclick="handleSignup()" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-3.5 rounded-xl shadow-lg">Create Account</button>
+    </form>
   </div>
 </div>
 
-<!-- MUSEUM SCREEN (Home) -->
-<div id="museum" class="screen hidden min-h-screen bg-gray-50">
-  <header class="bg-white shadow-sm p-4 flex justify-between items-center">
-    <h1 class="text-2xl font-bold text-purple-600">🏛️ Magic Lab Museum</h1>
-    <div class="flex items-center gap-3">
-      <span id="museumUserName" class="text-gray-700"></span>
-      <button onclick="logout()" class="text-sm bg-gray-200 px-3 py-1 rounded">Logout</button>
+<!-- ---------- MAIN APP LAYOUT (Sidebar + Content) ---------- -->
+<div id="appContainer" class="hidden min-h-screen flex">
+  <!-- Sidebar -->
+  <aside class="w-72 bg-white border-r border-gray-200 flex flex-col">
+    <div class="p-5 border-b border-gray-100">
+      <div class="flex items-center gap-2">
+        <span class="text-2xl">✨</span>
+        <span class="font-bold text-xl text-indigo-600">Magic Lab</span>
+      </div>
     </div>
-  </header>
-  <div class="max-w-4xl mx-auto p-4">
-    <div class="flex justify-between items-center mb-6">
-      <h2 class="text-xl font-semibold">Your Millstones</h2>
-      <button onclick="createMillstone()" class="bg-purple-600 text-white px-4 py-2 rounded-lg hover:bg-purple-700">+ New Millstone</button>
-    </div>
-    <div id="millstoneList" class="space-y-3"></div>
-  </div>
-</div>
-
-<!-- CREATE MILLSTONE SCREEN -->
-<div id="createMillstone" class="screen hidden min-h-screen bg-gray-50 p-4">
-  <div class="max-w-md mx-auto bg-white rounded-xl shadow p-6 mt-8">
-    <button onclick="showScreen('museum')" class="mb-4 text-purple-600">← Back to Museum</button>
-    <h2 class="text-2xl font-bold mb-6">Create New Millstone</h2>
-    <input id="millstoneName" placeholder="Millstone Name" class="w-full p-3 border rounded-lg mb-4">
-    <textarea id="millstoneDesc" placeholder="Description" class="w-full p-3 border rounded-lg mb-4"></textarea>
-    <select id="millstoneVisibility" class="w-full p-3 border rounded-lg mb-4">
-      <option value="public">Public</option>
-      <option value="private">Private</option>
-    </select>
-    <textarea id="millstoneIdentity" placeholder="Identity (like README)" class="w-full p-3 border rounded-lg mb-6 h-32"></textarea>
-    <button onclick="publishMillstone()" class="w-full bg-purple-600 text-white py-3 rounded-lg font-medium hover:bg-purple-700">Publish Millstone</button>
-  </div>
-</div>
-
-<!-- ADD FILES AFTER CREATE -->
-<div id="addFilesAfterCreate" class="screen hidden min-h-screen bg-gray-50 p-4">
-  <div class="max-w-md mx-auto bg-white rounded-xl shadow p-6 mt-8 text-center">
-    <h2 class="text-2xl font-bold mb-2">✨ Almost done</h2>
-    <p class="text-gray-600 mb-6">Add files to <span id="addFilesMillstoneName" class="font-semibold"></span></p>
-    <div class="space-y-4">
-      <button onclick="createNewFileAfterCreate()" class="w-full bg-purple-100 text-purple-700 py-3 rounded-lg font-medium hover:bg-purple-200">+ Create New File</button>
-      <button onclick="importFileFromDevice()" class="w-full bg-gray-100 text-gray-700 py-3 rounded-lg font-medium hover:bg-gray-200">📂 Import from Device</button>
-      <button onclick="showScreen('museum')" class="w-full text-gray-500 py-2">Skip for now</button>
-    </div>
-  </div>
-</div>
-
-<!-- EDIT FILE SCREEN (with preview) -->
-<div id="editFile" class="screen hidden min-h-screen bg-gray-50">
-  <header class="bg-white shadow-sm p-4 flex items-center gap-3">
-    <button onclick="showScreen('millstoneDetail')" class="text-purple-600">← Back</button>
-    <h2 class="font-semibold">Editing: <span id="editingFilePathLabel">index.html</span></h2>
-    <div class="flex-1"></div>
-    <button onclick="aiDebug()" class="bg-indigo-100 text-indigo-700 px-3 py-1 rounded mr-2">🤖 AI Debug</button>
-    <button onclick="pushFileChanges()" class="bg-purple-600 text-white px-4 py-1 rounded">Push Changes</button>
-  </header>
-  <div class="p-4">
-    <input id="fileNameInput" placeholder="File name (e.g., index.html)" class="w-full p-2 border rounded mb-4" value="index.html">
-    <div class="flex gap-2 mb-2">
-      <button onclick="document.getElementById('editTab').classList.remove('hidden'); document.getElementById('previewTab').classList.add('hidden');" class="text-sm px-3 py-1 bg-gray-200 rounded">Edit</button>
-      <button onclick="document.getElementById('previewTab').classList.remove('hidden'); document.getElementById('editTab').classList.add('hidden');" class="text-sm px-3 py-1 bg-gray-200 rounded">Preview</button>
-    </div>
-    <div id="editTab">
-      <textarea id="fileContentArea" class="w-full h-96 p-4 font-mono text-sm border rounded" placeholder="Paste your code here..."></textarea>
-    </div>
-    <div id="previewTab" class="hidden">
-      <iframe id="previewFrame" class="w-full h-96 border rounded bg-white"></iframe>
-    </div>
-    <p class="text-xs text-gray-500 mt-2">Edit and preview. Push changes to Origin (main).</p>
-  </div>
-</div>
-
-<!-- MILLSTONE DETAIL SCREEN -->
-<div id="millstoneDetail" class="screen hidden min-h-screen bg-gray-50">
-  <header class="bg-white shadow-sm p-4 flex items-center">
-    <button onclick="showScreen('museum')" class="text-purple-600 mr-4">← Museum</button>
-    <h2 id="detailName" class="text-xl font-semibold"></h2>
-    <div class="flex-1"></div>
-    <div class="flex gap-4 text-sm">
-      <span>⭐ 0</span><span>🍴 0</span><span>👁️ 0</span>
-    </div>
-  </header>
-  <div class="max-w-5xl mx-auto p-4">
-    <div class="bg-white rounded-xl shadow p-6 mb-6">
-      <div class="flex justify-between">
+    <nav class="flex-1 p-4 space-y-2">
+      <div class="sidebar-icon flex items-center gap-3 p-2.5 rounded-lg cursor-pointer bg-indigo-50 text-indigo-700" data-screen="museum">
+        <span>🏛️</span> Museum
+      </div>
+      <div class="sidebar-icon flex items-center gap-3 p-2.5 rounded-lg cursor-pointer" data-screen="createMillstone">
+        <span>✨</span> New Millstone
+      </div>
+      <div class="sidebar-icon flex items-center gap-3 p-2.5 rounded-lg cursor-pointer" data-screen="profile">
+        <span>👤</span> Profile
+      </div>
+      <div class="mt-6 pt-4 border-t border-gray-100">
+        <div class="text-xs font-semibold text-gray-400 mb-2 px-2">RECENT MILLSTONES</div>
+        <div id="recentMillstonesList" class="space-y-1"></div>
+      </div>
+    </nav>
+    <div class="p-4 border-t border-gray-100">
+      <div class="flex items-center gap-3">
+        <div class="w-8 h-8 bg-indigo-100 rounded-full flex items-center justify-center text-indigo-600 font-semibold" id="userInitials">JM</div>
         <div>
-          <p id="detailDesc" class="text-gray-600 mb-2"></p>
-          <span id="detailVisibility" class="bg-gray-200 text-xs px-2 py-1 rounded"></span>
-          <p class="text-xs text-gray-400 mt-2">Updated: <span id="detailUpdated"></span></p>
+          <p class="text-sm font-medium" id="sidebarUserName">Loading...</p>
+          <button onclick="handleLogout()" class="text-xs text-gray-500 hover:text-red-500">Sign out</button>
         </div>
-        <a id="detailRepoUrl" href="#" target="_blank" class="text-blue-600 text-sm">View on GitHub</a>
+      </div>
+    </div>
+  </aside>
+  
+  <!-- Main Content Area (dynamically updated) -->
+  <main class="flex-1 bg-gray-50 overflow-y-auto" id="mainContent">
+    <!-- Museum View (default) -->
+    <div id="museumView" class="p-8">
+      <div class="max-w-6xl mx-auto">
+        <div class="flex justify-between items-center mb-8">
+          <h1 class="text-3xl font-bold text-gray-800">🏛️ Your Museum</h1>
+          <button onclick="showCreateMillstoneForm()" class="bg-indigo-600 hover:bg-indigo-700 text-white px-5 py-2.5 rounded-xl font-medium shadow-md shadow-indigo-200 flex items-center gap-2">
+            <span>+</span> New Millstone
+          </button>
+        </div>
+        <div id="millstoneGrid" class="grid grid-cols-1 md:grid-cols-2 gap-5"></div>
       </div>
     </div>
     
-    <div class="flex border-b mb-4">
-      <button class="px-4 py-2 font-medium text-purple-600 border-b-2 border-purple-600">Code</button>
-      <button class="px-4 py-2 text-gray-500">Issues</button>
-      <button class="px-4 py-2 text-gray-500">More ▼</button>
+    <!-- Create Millstone View -->
+    <div id="createMillstoneView" class="hidden p-8">
+      <div class="max-w-2xl mx-auto">
+        <button onclick="switchView('museum')" class="mb-6 text-indigo-600 flex items-center gap-1">← Back to Museum</button>
+        <div class="bg-white rounded-2xl shadow-xl p-8 border border-gray-100">
+          <h2 class="text-2xl font-bold mb-6">✨ Forge a New Millstone</h2>
+          <div class="space-y-5">
+            <div>
+              <label class="block text-sm font-medium mb-1">Millstone Name</label>
+              <input id="millstoneNameInput" class="w-full p-3 border border-gray-200 rounded-xl focus:ring-2 focus:ring-indigo-400" placeholder="e.g., my-awesome-project">
+            </div>
+            <div>
+              <label class="block text-sm font-medium mb-1">Description</label>
+              <textarea id="millstoneDescInput" rows="2" class="w-full p-3 border border-gray-200 rounded-xl" placeholder="What's this millstone about?"></textarea>
+            </div>
+            <div>
+              <label class="block text-sm font-medium mb-1">Visibility</label>
+              <select id="millstoneVisibilityInput" class="w-full p-3 border border-gray-200 rounded-xl">
+                <option value="public">🌍 Public</option>
+                <option value="private">🔒 Private</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-sm font-medium mb-1">Identity (README)</label>
+              <textarea id="millstoneIdentityInput" rows="4" class="w-full p-3 border border-gray-200 rounded-xl font-mono text-sm" placeholder="# My Millstone&#10;Describe your project..."></textarea>
+            </div>
+            <button onclick="publishMillstone()" class="w-full bg-indigo-600 text-white py-3.5 rounded-xl font-semibold shadow-lg shadow-indigo-200 hover:bg-indigo-700">✨ Publish Millstone</button>
+          </div>
+        </div>
+      </div>
     </div>
     
-    <div class="bg-white rounded-xl shadow p-6">
-      <div class="flex items-center gap-4 text-sm text-gray-600 mb-4">
-        <span>🌿 Origin</span>
-        <span>1 Branch</span>
-        <span>0 Tags</span>
-      </div>
-      <div id="detailFiles" class="mb-6"></div>
-      <div class="mt-6 pt-4 border-t">
-        <h4 class="font-medium mb-2">Identity</h4>
-        <div id="detailIdentity"></div>
-      </div>
-    </div>
-  </div>
+    <!-- Millstone Detail View (will be injected) -->
+    <div id="millstoneDetailView" class="hidden p-8"></div>
+    
+    <!-- File Editor View -->
+    <div id="fileEditorView" class="hidden p-8"></div>
+    
+    <!-- Room Settings View -->
+    <div id="roomSettingsView" class="hidden p-8"></div>
+  </main>
 </div>
 
-<!-- ROOM SETTINGS SCREEN (Pages) -->
-<div id="roomSettings" class="screen hidden min-h-screen bg-gray-50 p-4">
-  <div class="max-w-2xl mx-auto bg-white rounded-xl shadow p-6">
-    <button onclick="showScreen('museum')" class="mb-4 text-purple-600">← Back</button>
-    <h2 class="text-2xl font-bold mb-6">🏠 Room Settings (GitHub Pages)</h2>
-    <p class="text-gray-600 mb-4">Millstone: <span id="roomRepoName" class="font-mono"></span></p>
+<script type="module">
+  // ---------- FIREBASE & CONFIG ----------
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+  import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+  import { getDatabase, ref, set, get, child, push, update, onValue } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+  
+  const firebaseConfig = {
+    apiKey: "AIzaSyCX70UNnwqrunBYhueywneHYwG46MdGZTc",
+    authDomain: "zedbangers-86dad.firebaseapp.com",
+    databaseURL: "https://zedbangers-86dad-default-rtdb.firebaseio.com",
+    projectId: "zedbangers-86dad",
+    storageBucket: "zedbangers-86dad.firebasestorage.app",
+    messagingSenderId: "1003063693888",
+    appId: "1:1003063693888:web:3a8d6763927d469b2ec5a5"
+  };
+  
+  const app = initializeApp(firebaseConfig);
+  const auth = getAuth(app);
+  const db = getDatabase(app);
+  
+  const GROQ_API_KEY = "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";
+  const GITHUB_PAT = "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";
+  
+  // Global state
+  let currentUser = null;
+  let userProfile = null;
+  let currentView = 'museum';
+  let selectedMillstone = null;
+  let editingFile = { path: 'index.html', content: '' };
+  
+  // ---------- UI Helpers ----------
+  function showLoader(msg = 'Loading...') {
+    document.getElementById('globalLoader').classList.remove('hidden');
+    document.getElementById('loaderMessage').innerText = msg;
+  }
+  function hideLoader() { document.getElementById('globalLoader').classList.add('hidden'); }
+  
+  function showToast(message, type = 'info') {
+    const container = document.getElementById('toastContainer');
+    const toast = document.createElement('div');
+    const bg = type === 'error' ? 'bg-red-500' : type === 'success' ? 'bg-green-500' : 'bg-indigo-500';
+    toast.className = `${bg} text-white px-5 py-3 rounded-xl shadow-lg flex items-center gap-2 animate-slide-in`;
+    toast.innerHTML = `<span>${type === 'error' ? '❌' : type === 'success' ? '✅' : '🔔'}</span> ${message}`;
+    container.appendChild(toast);
+    setTimeout(() => toast.remove(), 4000);
+  }
+  
+  async function githubAPI(endpoint, method = 'GET', body = null) {
+    const res = await fetch(`https://api.github.com${endpoint}`, {
+      method,
+      headers: { 'Authorization': `token ${GITHUB_PAT}`, 'Accept': 'application/vnd.github.v3+json', 'Content-Type': 'application/json' },
+      body: body ? JSON.stringify(body) : undefined
+    });
+    if (!res.ok) {
+      const err = await res.json();
+      throw new Error(err.message || 'GitHub API error');
+    }
+    return res.json();
+  }
+  
+  function switchView(viewName) {
+    document.querySelectorAll('#museumView, #createMillstoneView, #millstoneDetailView, #fileEditorView, #roomSettingsView').forEach(el => el.classList.add('hidden'));
+    document.getElementById(viewName + 'View').classList.remove('hidden');
+    currentView = viewName;
+    if (viewName === 'museum') loadMuseumData();
+  }
+  
+  // ---------- AUTH ----------
+  window.handleLogin = async () => {
+    const email = document.getElementById('loginEmail').value;
+    const pass = document.getElementById('loginPassword').value;
+    try {
+      showLoader('Signing in...');
+      await signInWithEmailAndPassword(auth, email, pass);
+      hideLoader();
+    } catch (e) { hideLoader(); showToast(e.message, 'error'); }
+  };
+  
+  window.handleSignup = async () => {
+    const email = document.getElementById('signupEmail').value;
+    const pass = document.getElementById('signupPassword').value;
+    const name = document.getElementById('signupName').value;
+    const age = document.getElementById('signupAge').value;
+    const sex = document.getElementById('signupSex').value;
+    const country = document.getElementById('signupCountry').value;
+    const occupation = document.getElementById('signupOccupation').value;
+    const heard = document.getElementById('signupHeard').value;
+    try {
+      showLoader('Creating account...');
+      const cred = await createUserWithEmailAndPassword(auth, email, pass);
+      await set(ref(db, `users/${cred.user.uid}/profile`), { name, age, sex, country, occupation, heard, email });
+      hideLoader();
+      showToast('Welcome to Magic Lab!', 'success');
+    } catch (e) { hideLoader(); showToast(e.message, 'error'); }
+  };
+  
+  window.handleLogout = async () => { await signOut(auth); };
+  
+  // ---------- MUSEUM (Millstone Listing) ----------
+  async function loadMuseumData() {
+    if (!currentUser) return;
+    const snap = await get(child(ref(db), `users/${currentUser.uid}/profile`));
+    if (snap.exists()) userProfile = snap.val();
+    document.getElementById('sidebarUserName').innerText = userProfile?.name || 'User';
+    document.getElementById('userInitials').innerText = (userProfile?.name || 'U').substring(0,2).toUpperCase();
     
-    <div class="border rounded-lg p-4 mb-6">
-      <p class="font-medium mb-2">Deployment</p>
-      <div class="flex items-center justify-between">
-        <span>Source: Deploy from a branch</span>
-        <select class="border rounded p-2 text-sm">
-          <option>Origin (main)</option>
-        </select>
-      </div>
-      <button onclick="enableGitHubPages()" class="mt-4 bg-purple-600 text-white px-4 py-2 rounded hover:bg-purple-700">Enable Room</button>
-    </div>
-    
-    <div class="border-t pt-4">
-      <p class="font-medium mb-1">Live URL</p>
-      <p id="roomStatus" class="text-sm text-gray-500 mb-2">Not deployed</p>
-      <div id="roomUrl" class="text-blue-600 break-all"></div>
-    </div>
-  </div>
-</div>
-
-<script>
-  // Ensure preview updates when typing
-  document.addEventListener('DOMContentLoaded', () => {
-    const textarea = document.getElementById('fileContentArea');
-    if (textarea) {
-      textarea.addEventListener('input', () => {
-        if (typeof updatePreview === 'function') updatePreview();
+    const millstonesRef = ref(db, `users/${currentUser.uid}/millstones`);
+    onValue(millstonesRef, (snap) => {
+      const grid = document.getElementById('millstoneGrid');
+      grid.innerHTML = '';
+      if (!snap.exists()) {
+        grid.innerHTML = `<div class="col-span-2 text-center py-12 text-gray-500">No millstones yet. Create your first one!</div>`;
+        return;
+      }
+      const millstones = snap.val();
+      Object.entries(millstones).forEach(([id, m]) => {
+        const card = document.createElement('div');
+        card.className = 'bg-white rounded-xl shadow-md hover:shadow-xl transition-all border border-gray-100 p-5 cursor-pointer';
+        card.innerHTML = `
+          <div class="flex items-start justify-between">
+            <div class="flex-1">
+              <h3 class="font-semibold text-lg text-gray-800">${m.name}</h3>
+              <p class="text-gray-500 text-sm mt-1 line-clamp-2">${m.description || 'No description'}</p>
+              <div class="flex items-center gap-3 mt-3 text-xs text-gray-400">
+                <span>${m.visibility === 'private' ? '🔒' : '🌍'} ${m.visibility}</span>
+                <span>Updated ${new Date(m.updatedAt).toLocaleDateString()}</span>
+              </div>
+            </div>
+          </div>
+        `;
+        card.onclick = () => openMillstone(id);
+        grid.appendChild(card);
       });
+    });
+  }
+  
+  window.openMillstone = async (id) => {
+    showLoader('Loading millstone...');
+    const snap = await get(child(ref(db), `users/${currentUser.uid}/millstones/${id}`));
+    if (!snap.exists()) { hideLoader(); return; }
+    selectedMillstone = { id, ...snap.val() };
+    await renderMillstoneDetail();
+    switchView('millstoneDetail');
+    hideLoader();
+  };
+  
+  async function renderMillstoneDetail() {
+    const m = selectedMillstone;
+    const container = document.getElementById('millstoneDetailView');
+    container.innerHTML = `
+      <div class="max-w-6xl mx-auto">
+        <button onclick="switchView('museum')" class="mb-4 text-indigo-600">← Museum</button>
+        <div class="bg-white rounded-2xl shadow-xl border border-gray-100 overflow-hidden">
+          <div class="p-6 border-b border-gray-100">
+            <div class="flex items-start justify-between">
+              <div>
+                <h1 class="text-2xl font-bold">${m.name}</h1>
+                <p class="text-gray-600 mt-1">${m.description || ''}</p>
+              </div>
+              <div class="flex gap-2">
+                <span class="bg-gray-100 px-3 py-1 rounded-full text-sm">${m.visibility}</span>
+                <button onclick="openRoomSettings('${m.id}')" class="bg-indigo-50 text-indigo-700 px-3 py-1 rounded-full text-sm">🏠 Room</button>
+              </div>
+            </div>
+          </div>
+          <div class="flex border-b border-gray-100 px-6">
+            <button class="px-4 py-3 font-medium tab-active">📄 Code</button>
+            <button class="px-4 py-3 text-gray-500">🐛 Issues</button>
+            <button class="px-4 py-3 text-gray-500">⚙️ Settings</button>
+          </div>
+          <div class="p-6">
+            <div class="flex items-center gap-4 text-sm text-gray-500 mb-4">
+              <span>🌿 Origin</span>
+              <span>1 Branch</span>
+            </div>
+            <div id="fileListContainer" class="border border-gray-100 rounded-xl divide-y">
+              ${renderFileList()}
+            </div>
+            <div class="mt-4 flex gap-3">
+              <button onclick="createNewFile()" class="text-indigo-600 text-sm font-medium">+ Create new file</button>
+              <button onclick="importFile()" class="text-indigo-600 text-sm font-medium">↑ Import file</button>
+            </div>
+            <div class="mt-8 pt-6 border-t border-gray-100">
+              <h3 class="font-medium mb-3">📜 Identity</h3>
+              <div class="bg-gray-50 p-4 rounded-xl prose prose-sm">${m.identity || '<span class="text-gray-400">No identity added.</span>'}</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+  
+  function renderFileList() {
+    const files = selectedMillstone.files || {};
+    if (Object.keys(files).length === 0) return '<div class="p-4 text-gray-400 text-center">No files yet</div>';
+    return Object.entries(files).map(([path, file]) => `
+      <div class="file-row flex items-center justify-between p-3 cursor-pointer hover:bg-gray-50" onclick="editFile('${path}')">
+        <div class="flex items-center gap-2">
+          <span>📄</span>
+          <span class="font-mono text-sm">${path}</span>
+        </div>
+        <span class="text-xs text-gray-400">${new Date(file.updatedAt).toLocaleDateString()}</span>
+      </div>
+    `).join('');
+  }
+  
+  window.editFile = (path) => {
+    editingFile.path = path;
+    editingFile.content = selectedMillstone.files[path]?.content || '';
+    renderFileEditor();
+    switchView('fileEditor');
+  };
+  
+  window.createNewFile = () => {
+    editingFile = { path: 'index.html', content: '' };
+    renderFileEditor();
+    switchView('fileEditor');
+  };
+  
+  function renderFileEditor() {
+    const container = document.getElementById('fileEditorView');
+    container.innerHTML = `
+      <div class="max-w-6xl mx-auto">
+        <button onclick="switchView('millstoneDetail')" class="mb-4 text-indigo-600">← Back</button>
+        <div class="bg-white rounded-2xl shadow-xl border border-gray-100 overflow-hidden">
+          <div class="p-4 border-b border-gray-100 flex items-center gap-3">
+            <input id="editorFileName" value="${editingFile.path}" class="border rounded-lg px-3 py-1.5 text-sm w-64" placeholder="filename">
+            <div class="flex-1"></div>
+            <button onclick="aiDebug()" class="bg-indigo-50 text-indigo-700 px-4 py-1.5 rounded-lg text-sm">🤖 AI Debug</button>
+            <button onclick="pushFileChanges()" class="bg-indigo-600 text-white px-4 py-1.5 rounded-lg text-sm">Push to Origin</button>
+          </div>
+          <div class="flex border-b border-gray-100">
+            <button class="px-4 py-2 tab-active" onclick="switchEditorTab('edit')">Edit</button>
+            <button class="px-4 py-2 text-gray-500" onclick="switchEditorTab('preview')">Preview</button>
+          </div>
+          <div id="editTab" class="p-4">
+            <textarea id="codeEditor" class="w-full h-96 p-4 font-mono text-sm border rounded-xl focus:ring-2 focus:ring-indigo-400">${editingFile.content}</textarea>
+          </div>
+          <div id="previewTab" class="hidden p-4">
+            <iframe id="previewFrame" class="w-full h-96 border rounded-xl bg-white"></iframe>
+          </div>
+        </div>
+      </div>
+    `;
+    document.getElementById('codeEditor').addEventListener('input', updatePreview);
+  }
+  
+  window.switchEditorTab = (tab) => {
+    document.getElementById('editTab').classList.toggle('hidden', tab !== 'edit');
+    document.getElementById('previewTab').classList.toggle('hidden', tab !== 'preview');
+    if (tab === 'preview') updatePreview();
+  };
+  
+  function updatePreview() {
+    const content = document.getElementById('codeEditor').value;
+    document.getElementById('previewFrame').srcdoc = content;
+  }
+  
+  window.pushFileChanges = async () => {
+    if (!selectedMillstone) return;
+    const path = document.getElementById('editorFileName').value.trim();
+    const content = document.getElementById('codeEditor').value;
+    if (!path) return showToast('File name required', 'error');
+    showLoader('Pushing to Origin...');
+    try {
+      const repoFull = selectedMillstone.full_name;
+      let sha = null;
+      try { const existing = await githubAPI(`/repos/${repoFull}/contents/${path}`); sha = existing.sha; } catch(e) {}
+      await githubAPI(`/repos/${repoFull}/contents/${path}`, 'PUT', {
+        message: `Update ${path}`,
+        content: btoa(unescape(encodeURIComponent(content))),
+        sha
+      });
+      const updates = {};
+      updates[`users/${currentUser.uid}/millstones/${selectedMillstone.id}/files/${path}`] = { content, updatedAt: new Date().toISOString() };
+      updates[`users/${currentUser.uid}/millstones/${selectedMillstone.id}/updatedAt`] = new Date().toISOString();
+      await update(ref(db), updates);
+      hideLoader();
+      showToast('Changes pushed!', 'success');
+      switchView('millstoneDetail');
+    } catch(e) { hideLoader(); showToast(e.message, 'error'); }
+  };
+  
+  window.publishMillstone = async () => {
+    const name = document.getElementById('millstoneNameInput').value.trim();
+    const desc = document.getElementById('millstoneDescInput').value.trim();
+    const visibility = document.getElementById('millstoneVisibilityInput').value;
+    const identity = document.getElementById('millstoneIdentityInput').value.trim();
+    if (!name) return showToast('Name required', 'error');
+    showLoader('Creating millstone on GitHub...');
+    try {
+      const repoName = `magiclab-${currentUser.uid.slice(0,6)}-${name.replace(/\s+/g,'-')}-${Date.now()}`;
+      const repo = await githubAPI('/user/repos', 'POST', { name: repoName, description: desc, private: visibility === 'private', auto_init: true });
+      if (identity) {
+        await githubAPI(`/repos/${repo.owner.login}/${repo.name}/contents/Identity.md`, 'PUT', {
+          message: 'Add Identity',
+          content: btoa(unescape(encodeURIComponent(identity)))
+        });
+      }
+      const millstoneRef = push(ref(db, `users/${currentUser.uid}/millstones`));
+      const millstoneData = {
+        name, description: desc, visibility, identity,
+        githubRepo: repo.name, full_name: repo.full_name, html_url: repo.html_url,
+        createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+        files: {}
+      };
+      await set(millstoneRef, millstoneData);
+      hideLoader();
+      showToast('Millstone forged!', 'success');
+      switchView('museum');
+    } catch(e) { hideLoader(); showToast(e.message, 'error'); }
+  };
+  
+  window.openRoomSettings = async (id) => {
+    const snap = await get(child(ref(db), `users/${currentUser.uid}/millstones/${id}`));
+    if (!snap.exists()) return;
+    selectedMillstone = { id, ...snap.val() };
+    const container = document.getElementById('roomSettingsView');
+    container.innerHTML = `
+      <div class="max-w-3xl mx-auto">
+        <button onclick="switchView('millstoneDetail')" class="mb-4 text-indigo-600">← Back</button>
+        <div class="bg-white rounded-2xl shadow-xl p-6">
+          <h2 class="text-xl font-bold mb-4">🏠 Room Settings (GitHub Pages)</h2>
+          <p class="text-gray-600 mb-2">Millstone: ${selectedMillstone.full_name}</p>
+          <div class="border rounded-xl p-4 mb-6">
+            <p class="font-medium mb-2">Deployment</p>
+            <select class="border rounded-lg p-2 w-full">
+              <option>Origin (main)</option>
+            </select>
+            <button onclick="enablePages()" class="mt-4 bg-indigo-600 text-white px-4 py-2 rounded-lg">Enable Room</button>
+          </div>
+          <div>
+            <p class="font-medium">Live URL</p>
+            <p id="roomUrlDisplay" class="text-blue-600">${selectedMillstone.pagesUrl || 'Not deployed'}</p>
+          </div>
+        </div>
+      </div>
+    `;
+    switchView('roomSettings');
+  };
+  
+  window.enablePages = async () => {
+    showLoader('Enabling Pages...');
+    try {
+      await githubAPI(`/repos/${selectedMillstone.full_name}/pages`, 'POST', { source: { branch: 'main', path: '/' } });
+      setTimeout(async () => {
+        const pages = await githubAPI(`/repos/${selectedMillstone.full_name}/pages`);
+        await update(ref(db), { [`users/${currentUser.uid}/millstones/${selectedMillstone.id}/pagesUrl`]: pages.html_url });
+        document.getElementById('roomUrlDisplay').innerHTML = `<a href="${pages.html_url}" target="_blank">${pages.html_url}</a>`;
+        hideLoader();
+        showToast('Room is live!', 'success');
+      }, 3000);
+    } catch(e) { hideLoader(); showToast(e.message, 'error'); }
+  };
+  
+  window.aiDebug = async () => {
+    const code = document.getElementById('codeEditor').value;
+    showLoader('AI analyzing...');
+    try {
+      const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${GROQ_API_KEY}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: 'llama3-8b-8192',
+          messages: [{ role: 'user', content: `Debug this code and suggest improvements:\n${code}` }]
+        })
+      });
+      const data = await res.json();
+      alert('AI Suggestion:\n\n' + data.choices[0].message.content);
+    } catch(e) { showToast(e.message, 'error'); }
+    hideLoader();
+  };
+  
+  // Auth state listener
+  onAuthStateChanged(auth, (user) => {
+    currentUser = user;
+    if (user) {
+      document.getElementById('authScreen').classList.add('hidden');
+      document.getElementById('appContainer').classList.remove('hidden');
+      switchView('museum');
+    } else {
+      document.getElementById('authScreen').classList.remove('hidden');
+      document.getElementById('appContainer').classList.add('hidden');
     }
   });
+  
+  // Tab switching for auth
+  document.getElementById('tabLogin').addEventListener('click', () => {
+    document.getElementById('loginForm').classList.remove('hidden');
+    document.getElementById('signupForm').classList.add('hidden');
+    document.getElementById('tabLogin').setAttribute('data-active', 'true');
+    document.getElementById('tabSignup').setAttribute('data-active', 'false');
+  });
+  document.getElementById('tabSignup').addEventListener('click', () => {
+    document.getElementById('signupForm').classList.remove('hidden');
+    document.getElementById('loginForm').classList.add('hidden');
+    document.getElementById('tabSignup').setAttribute('data-active', 'true');
+    document.getElementById('tabLogin').setAttribute('data-active', 'false');
+  });
+  
+  window.showCreateMillstoneForm = () => switchView('createMillstone');
+  window.switchView = switchView;
+  window.importFile = () => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.onchange = async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      editingFile.path = file.name;
+      editingFile.content = await file.text();
+      renderFileEditor();
+      switchView('fileEditor');
+    };
+    input.click();
+  };
 </script>
 </body>
 </html>
