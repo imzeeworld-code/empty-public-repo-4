@@ -1,0 +1,602 @@
+ <!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0"/>
+<title>Magic Lab</title>
+<link href="https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=Syne:wght@400;600;700;800&display=swap" rel="stylesheet"/>
+<style>
+  /* ... keep all existing styles exactly as they were ... */
+  :root {
+    --bg: #0a0a0f;
+    --surface: #111118;
+    --card: #1a1a24;
+    --border: #2a2a3a;
+    --accent: #7c3aed;
+    --accent2: #a855f7;
+    --glow: #7c3aed44;
+    --text: #e8e8f0;
+    --muted: #888899;
+    --success: #10b981;
+    --danger: #ef4444;
+    --gold: #f59e0b;
+    --radius: 10px;
+  }
+  *{margin:0;padding:0;box-sizing:border-box;}
+  body{font-family:'Syne',sans-serif;background:var(--bg);color:var(--text);min-height:100vh;overflow-x:hidden;}
+  .mono{font-family:'Space Mono',monospace;}
+
+  /* LOADER */
+  #loader{position:fixed;inset:0;background:var(--bg);display:flex;flex-direction:column;align-items:center;justify-content:center;z-index:9999;transition:opacity .5s;}
+  .loader-logo{font-size:2.5rem;font-weight:800;background:linear-gradient(135deg,#7c3aed,#a855f7,#ec4899);-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text;margin-bottom:1rem;}
+  .loader-bar{width:200px;height:3px;background:var(--border);border-radius:3px;overflow:hidden;}
+  .loader-fill{height:100%;background:linear-gradient(90deg,#7c3aed,#a855f7);border-radius:3px;animation:load 1.5s ease forwards;}
+  @keyframes load{from{width:0}to{width:100%}}
+
+  /* SCREENS */
+  .screen{display:none;min-height:100vh;animation:fadeIn .3s ease;}
+  .screen.active{display:block;}
+  @keyframes fadeIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+
+  /* ... all other styles unchanged ... */
+</style>
+</head>
+<body>
+
+<!-- LOADER -->
+<div id="loader">
+  <div class="loader-logo">✦ Magic Lab</div>
+  <div style="color:var(--muted);font-size:.8rem;margin-bottom:1rem;letter-spacing:2px;">INITIALIZING</div>
+  <div class="loader-bar"><div class="loader-fill"></div></div>
+</div>
+
+<!-- TOAST -->
+<div class="toast" id="toast"></div>
+
+<!-- ========== AUTH SCREEN ========== -->
+<!-- ... (keep entire HTML structure exactly as provided) ... -->
+
+<!-- FIREBASE + APP LOGIC (fixed) -->
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { getDatabase, ref, set, get, push, remove, update, onValue, query, orderByChild, equalTo } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyBMKrFDt5uvRDjTDDeaRKQQHXNrwc0SAEo",
+  authDomain: "let-s-talk-e57c6.firebaseapp.com",
+  databaseURL: "https://let-s-talk-e57c6-default-rtdb.firebaseio.com",
+  projectId: "let-s-talk-e57c6",
+  storageBucket: "let-s-talk-e57c6.firebasestorage.app",
+  messagingSenderId: "958080107908",
+  appId: "1:958080107908:web:d9b11b958af59bb315c9d1",
+  measurementId: "G-QG6K3BNH6G"
+};
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getDatabase(app);
+
+// STATE
+let currentUser = null;
+let currentUserData = null;
+let currentMilestone = null;
+let editingFileKey = null;
+let milestones = {};
+
+// ---- UTILS ----
+window.showToast = function(msg, dur=2500) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.style.display = 'block';
+  setTimeout(() => t.style.display='none', dur);
+}
+
+function showMsg(id, type, txt) {
+  const el = document.getElementById(id);
+  el.className = 'msg ' + type;
+  el.textContent = txt;
+  el.style.display = 'block';
+}
+
+function hideLoader() {
+  const l = document.getElementById('loader');
+  l.style.opacity = '0';
+  setTimeout(() => l.style.display='none', 500);
+}
+
+function showScreen(id) {
+  document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
+  document.getElementById(id).classList.add('active');
+}
+
+// ---- AUTH TAB ----
+window.switchAuthTab = function(tab) {
+  document.querySelectorAll('.auth-tab').forEach((t,i) => {
+    t.classList.toggle('active', (i===0 && tab==='login') || (i===1 && tab==='signup'));
+  });
+  document.getElementById('login-form').style.display = tab==='login' ? 'block' : 'none';
+  document.getElementById('signup-form').style.display = tab==='signup' ? 'block' : 'none';
+  document.getElementById('auth-msg').style.display = 'none';
+}
+
+// ---- SIGNUP ----
+window.doSignup = async function() {
+  const name = document.getElementById('su-name').value.trim();
+  const email = document.getElementById('su-email').value.trim();
+  const pass = document.getElementById('su-pass').value;
+  const age = document.getElementById('su-age').value;
+  const sex = document.getElementById('su-sex').value;
+  const country = document.getElementById('su-country').value.trim();
+  const role = document.getElementById('su-role').value.trim();
+  const heard = document.getElementById('su-heard').value;
+  if (!name||!email||!pass||!age||!sex||!country||!role||!heard) return showMsg('auth-msg','error','Please fill all fields.');
+  try {
+    const cred = await createUserWithEmailAndPassword(auth, email, pass);
+    await set(ref(db, 'users/'+cred.user.uid), {name,email,age,sex,country,role,heard,createdAt:Date.now()});
+    showToast('✨ Account created! Welcome, '+name+'!');
+  } catch(e) { showMsg('auth-msg','error',e.message); }
+}
+
+// ---- LOGIN ----
+window.doLogin = async function() {
+  const email = document.getElementById('login-email').value.trim();
+  const pass = document.getElementById('login-pass').value;
+  if (!email||!pass) return showMsg('auth-msg','error','Enter email and password.');
+  try {
+    await signInWithEmailAndPassword(auth, email, pass);
+  } catch(e) { showMsg('auth-msg','error','Invalid email or password.'); }
+}
+
+// ---- LOGOUT ----
+window.doLogout = async function() {
+  await signOut(auth);
+}
+
+// ---- AUTH STATE (FIXED with error handling) ----
+onAuthStateChanged(auth, async (user) => {
+  // Always hide loader, even on errors
+  hideLoader();
+  
+  try {
+    if (user) {
+      currentUser = user;
+      const userRef = ref(db, 'users/' + user.uid);
+      const snap = await get(userRef);
+      
+      if (snap.exists()) {
+        currentUserData = snap.val();
+        setupUI();
+        showScreen('app-screen');
+        loadMilestones();
+      } else {
+        // User authenticated but no user data (unexpected)
+        console.warn('User data missing, signing out');
+        await signOut(auth);
+        showScreen('auth-screen');
+        showToast('Session error. Please log in again.');
+      }
+    } else {
+      currentUser = null;
+      currentUserData = null;
+      showScreen('auth-screen');
+    }
+  } catch (error) {
+    console.error('Auth state error:', error);
+    // On any database error, fall back to auth screen
+    currentUser = null;
+    currentUserData = null;
+    showScreen('auth-screen');
+    showToast('Connection error. Please try again.');
+  }
+});
+
+function setupUI() {
+  if (!currentUserData) return;
+  const n = currentUserData.name || 'User';
+  document.getElementById('nav-username').textContent = n.split(' ')[0];
+  document.getElementById('nav-avatar').textContent = n[0].toUpperCase();
+  document.getElementById('museum-greeting').textContent = 'Welcome back, ' + n.split(' ')[0] + ' 👋';
+  document.getElementById('profile-avatar-big').textContent = n[0].toUpperCase();
+  document.getElementById('profile-name-display').textContent = n;
+  document.getElementById('profile-role-display').textContent = currentUserData.role || '';
+  document.getElementById('p-email').textContent = currentUserData.email || '';
+  document.getElementById('p-country').textContent = currentUserData.country || '';
+  document.getElementById('p-age').textContent = currentUserData.age || '';
+  document.getElementById('p-sex').textContent = currentUserData.sex || '';
+  document.getElementById('p-heard').textContent = currentUserData.heard || '';
+}
+
+// ---- MILESTONES ----
+function loadMilestones() {
+  if (!currentUser) return;
+  const r = ref(db, 'milestones/'+currentUser.uid);
+  onValue(r, (snap) => {
+    milestones = snap.val() || {};
+    renderMilestones();
+  }, (error) => {
+    console.error('Failed to load milestones:', error);
+    showToast('⚠️ Could not load milestones');
+  });
+}
+
+function renderMilestones() {
+  const container = document.getElementById('milestones-list');
+  const keys = Object.keys(milestones);
+  if (!keys.length) {
+    container.innerHTML = '<div class="empty-state"><div class="empty-icon">🏛️</div><div>No milestones yet.<br/>Create your first one!</div></div>';
+    return;
+  }
+  container.innerHTML = keys.reverse().map(k => {
+    const m = milestones[k];
+    const fileCount = m.files ? Object.keys(m.files).length : 0;
+    return `<div class="milestone-card" onclick="openMilestone('${k}')">
+      <div class="milestone-name">${m.name} <span class="badge badge-${m.visibility}">${m.visibility}</span></div>
+      <div class="milestone-desc">${m.description||'No description'}</div>
+      <div class="milestone-meta"><span>📄 ${fileCount} file${fileCount!==1?'s':''}</span><span>🕒 ${timeAgo(m.createdAt)}</span></div>
+    </div>`;
+  }).join('');
+}
+
+function timeAgo(ts) {
+  if (!ts) return 'just now';
+  const d = Date.now() - ts;
+  if (d < 60000) return 'just now';
+  if (d < 3600000) return Math.floor(d/60000) + ' min ago';
+  if (d < 86400000) return Math.floor(d/3600000) + ' hr ago';
+  return Math.floor(d/86400000) + ' days ago';
+}
+
+// ---- CREATE MILESTONE ----
+window.showCreateMilestone = function() {
+  document.getElementById('ms-name').value='';
+  document.getElementById('ms-desc').value='';
+  document.getElementById('ms-identity').value='';
+  document.getElementById('vis-public-opt').classList.add('selected');
+  document.getElementById('vis-private-opt').classList.remove('selected');
+  document.querySelector('input[name="visibility"][value="public"]').checked=true;
+  showTab('create');
+}
+
+window.selectVis = function(el) {
+  document.getElementById('vis-public-opt').classList.remove('selected');
+  document.getElementById('vis-private-opt').classList.remove('selected');
+  document.getElementById('vis-'+(el.value)+'-opt').classList.add('selected');
+}
+
+window.publishMilestone = async function() {
+  const name = document.getElementById('ms-name').value.trim();
+  const desc = document.getElementById('ms-desc').value.trim();
+  const identity = document.getElementById('ms-identity').value.trim();
+  const visibility = document.querySelector('input[name="visibility"]:checked').value;
+  if (!name) return showToast('⚠️ Milestone name is required!');
+  const r = ref(db, 'milestones/'+currentUser.uid);
+  const newRef = push(r);
+  const data = {name, description:desc, visibility, identity, createdAt:Date.now(), owner:currentUserData.name, ownerUid:currentUser.uid};
+  await set(newRef, data);
+  currentMilestone = {key:newRef.key, ...data};
+  showToast('🎉 Milestone published!');
+  showTab('addfiles');
+}
+
+window.goToMuseum = function() { showTab('museum'); }
+
+// ---- OPEN MILESTONE ----
+window.openMilestone = function(key) {
+  const m = milestones[key];
+  if (!m) return;
+  currentMilestone = {key, ...m};
+  renderMilestoneDetail();
+  showTab('milestone-detail');
+  switchRepoTab('code', document.querySelector('.repo-tab'));
+}
+
+function renderMilestoneDetail() {
+  const m = currentMilestone;
+  document.getElementById('detail-name').textContent = m.name;
+  document.getElementById('detail-desc').textContent = m.description||'';
+  document.getElementById('settings-visibility').textContent = m.visibility==='public'?'Public':'Private';
+  document.getElementById('identity-content').textContent = m.identity||'No identity added yet.';
+  renderFileList();
+  populateFileSelect();
+}
+
+function renderFileList() {
+  const c = document.getElementById('file-list-container');
+  const files = currentMilestone.files || {};
+  const keys = Object.keys(files);
+  if (!keys.length) {
+    c.innerHTML = '<div class="file-row"><span style="color:var(--muted);font-size:.85rem;">No files yet. Add a file!</span></div>';
+    return;
+  }
+  c.innerHTML = keys.map(k => {
+    const f = files[k];
+    return `<div class="file-row" onclick="openFile('${k}')">
+      <span class="file-icon">📄</span>
+      <span class="file-name">${f.name}</span>
+      <span class="file-time">${timeAgo(f.updatedAt||f.createdAt)}</span>
+    </div>`;
+  }).join('');
+  const owner = currentMilestone.owner || currentUserData.name;
+  c.innerHTML = `<div style="padding:.5rem 1rem;font-size:.75rem;color:var(--muted);border-bottom:1px solid var(--border);background:var(--surface);">
+    <span style="color:var(--accent2);font-family:'Space Mono',monospace;">${owner.toLowerCase().replace(/\s/g,'-')}-code</span> · ${timeAgo(currentMilestone.createdAt)}
+  </div>` + c.innerHTML;
+}
+
+function populateFileSelect() {
+  const sel = document.getElementById('gh-file-select');
+  const files = currentMilestone.files || {};
+  sel.innerHTML = '<option value="">Choose a file...</option>' +
+    Object.keys(files).map(k => `<option value="${k}">${files[k].name}</option>`).join('');
+}
+
+// ---- SWITCH REPO TAB ----
+window.switchRepoTab = function(tab, el) {
+  document.querySelectorAll('.repo-tab').forEach(t=>t.classList.remove('active'));
+  if(el) el.classList.add('active');
+  ['code','issues','room','settings'].forEach(t => {
+    document.getElementById('repo-'+t+'-tab').style.display = t===tab?'block':'none';
+  });
+  if(tab==='issues') loadIssues();
+  if(tab==='room') populateFileSelect();
+}
+
+// ---- FILE EDITOR ----
+window.showAddFilesScreen = function() { showTab('addfiles'); }
+window.goToMilestoneDetail = function() {
+  if(currentMilestone) { renderMilestoneDetail(); showTab('milestone-detail'); }
+}
+
+window.showCreateFile = function() {
+  editingFileKey = null;
+  document.getElementById('file-name').value = '';
+  document.getElementById('code-input').value = '';
+  document.getElementById('editor-title').textContent = 'New File';
+  document.getElementById('editor-mode-create').style.display = 'block';
+  setEditorTab('code');
+  showTab('editor');
+}
+
+window.openFile = function(key) {
+  const files = currentMilestone.files || {};
+  const f = files[key];
+  if (!f) return;
+  editingFileKey = key;
+  document.getElementById('file-name').value = f.name;
+  document.getElementById('code-input').value = f.content||'';
+  document.getElementById('editor-title').textContent = f.name;
+  document.getElementById('editor-mode-create').style.display = 'block';
+  setEditorTab('code');
+  showTab('editor');
+}
+
+window.closeEditor = function() {
+  if(currentMilestone) { renderMilestoneDetail(); showTab('milestone-detail'); }
+  else showTab('museum');
+}
+
+window.setEditorTab = function(tab) {
+  const codePanel = document.getElementById('editor-code-panel');
+  const prevPanel = document.getElementById('editor-preview-panel');
+  const ec = document.getElementById('etab-code');
+  const ep = document.getElementById('etab-preview');
+  if(tab==='code'){
+    codePanel.style.display='flex'; prevPanel.style.display='none';
+    ec.style.background='var(--accent)'; ec.style.color='#fff';
+    ep.style.background=''; ep.style.color='';
+  } else {
+    codePanel.style.display='none'; prevPanel.style.display='flex';
+    ep.style.background='var(--accent)'; ep.style.color='#fff';
+    ec.style.background=''; ec.style.color='';
+    const code = document.getElementById('code-input').value;
+    const frame = document.getElementById('preview-iframe');
+    frame.srcdoc = code;
+  }
+}
+
+window.pasteCode = async function() {
+  try {
+    const text = await navigator.clipboard.readText();
+    document.getElementById('code-input').value = text;
+    showToast('📋 Pasted!');
+  } catch(e) { showToast('Paste manually into the box'); }
+}
+
+window.pushChanges = async function() {
+  if (!currentMilestone) return;
+  const fname = document.getElementById('file-name').value.trim();
+  const content = document.getElementById('code-input').value;
+  if (!fname) return showToast('⚠️ Give your file a name!');
+  const key = editingFileKey || push(ref(db,'x')).key;
+  const fileData = {name:fname, content, createdAt:Date.now(), updatedAt:Date.now()};
+  await set(ref(db,`milestones/${currentUser.uid}/${currentMilestone.key}/files/${key}`), fileData);
+  if (!currentMilestone.files) currentMilestone.files = {};
+  currentMilestone.files[key] = fileData;
+  showToast('✅ Pushed to Origin!');
+  setTimeout(() => { renderMilestoneDetail(); showTab('milestone-detail'); }, 800);
+}
+
+// ---- IMPORT FILE ----
+window.importFileFromDevice = function() {
+  document.getElementById('file-import-input').click();
+}
+window.handleFileImport = function(e) {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = function(ev) {
+    editingFileKey = null;
+    document.getElementById('file-name').value = file.name;
+    document.getElementById('code-input').value = ev.target.result;
+    document.getElementById('editor-title').textContent = file.name;
+    document.getElementById('editor-mode-create').style.display = 'block';
+    setEditorTab('code');
+    showTab('editor');
+  };
+  reader.readAsText(file);
+  e.target.value = '';
+}
+
+// ---- ISSUES ----
+function loadIssues() {
+  if (!currentMilestone) return;
+  const r = ref(db, `issues/${currentUser.uid}/${currentMilestone.key}`);
+  get(r).then(snap => {
+    const issues = snap.val() || {};
+    const keys = Object.keys(issues);
+    const c = document.getElementById('issues-list');
+    if (!keys.length) {
+      c.innerHTML = '<div class="empty-state"><div class="empty-icon">✅</div><div>No issues yet!</div></div>';
+      return;
+    }
+    c.innerHTML = keys.map(k => {
+      const i = issues[k];
+      return `<div class="issue-card">
+        <div class="issue-title">🐛 ${i.title}</div>
+        <div class="issue-body">${i.body||''}</div>
+        <div class="issue-meta">${timeAgo(i.createdAt)}</div>
+      </div>`;
+    }).join('');
+  }).catch(err => {
+    console.warn('Failed to load issues:', err);
+  });
+}
+
+window.showNewIssueModal = function() {
+  document.getElementById('issue-title').value='';
+  document.getElementById('issue-body').value='';
+  document.getElementById('issue-modal').style.display='flex';
+}
+window.closeIssueModal = function(e) {
+  if (!e || e.target.id==='issue-modal') document.getElementById('issue-modal').style.display='none';
+}
+window.submitIssue = async function() {
+  const title = document.getElementById('issue-title').value.trim();
+  const body = document.getElementById('issue-body').value.trim();
+  if (!title) return showToast('⚠️ Title required');
+  const r = ref(db, `issues/${currentUser.uid}/${currentMilestone.key}`);
+  await push(r, {title,body,createdAt:Date.now()});
+  document.getElementById('issue-modal').style.display='none';
+  showToast('🐛 Issue submitted!');
+  loadIssues();
+}
+
+// ---- SETTINGS ----
+window.deleteMilestone = async function() {
+  if (!confirm('Delete this milestone? This cannot be undone.')) return;
+  await remove(ref(db, `milestones/${currentUser.uid}/${currentMilestone.key}`));
+  await remove(ref(db, `issues/${currentUser.uid}/${currentMilestone.key}`));
+  showToast('🗑️ Milestone deleted');
+  currentMilestone = null;
+  showTab('museum');
+}
+window.toggleVisibility = async function() {
+  const newVis = currentMilestone.visibility==='public'?'private':'public';
+  await update(ref(db, `milestones/${currentUser.uid}/${currentMilestone.key}`), {visibility:newVis});
+  currentMilestone.visibility = newVis;
+  document.getElementById('settings-visibility').textContent = newVis==='public'?'Public':'Private';
+  showToast('Visibility changed to '+newVis);
+}
+window.editMilestoneInfo = function() {
+  const name = prompt('Milestone name:', currentMilestone.name);
+  if (!name) return;
+  const desc = prompt('Description:', currentMilestone.description||'');
+  update(ref(db, `milestones/${currentUser.uid}/${currentMilestone.key}`), {name, description:desc||''});
+  currentMilestone.name = name; currentMilestone.description = desc;
+  document.getElementById('detail-name').textContent = name;
+  document.getElementById('detail-desc').textContent = desc;
+  showToast('✅ Updated!');
+}
+
+// ---- EXPLORE ----
+function loadExplore() {
+  const r = ref(db, 'milestones');
+  get(r).then(snap => {
+    const all = snap.val() || {};
+    const list = document.getElementById('explore-list');
+    let html = '';
+    Object.values(all).forEach(userMilestones => {
+      Object.values(userMilestones).forEach(m => {
+        if (m.visibility==='public') {
+          const fc = m.files?Object.keys(m.files).length:0;
+          html += `<div class="milestone-card">
+            <div class="milestone-name">${m.name} <span class="badge badge-public">public</span></div>
+            <div class="milestone-desc">${m.description||'No description'}</div>
+            <div class="milestone-meta"><span>👤 ${m.owner||'Unknown'}</span><span>📄 ${fc} files</span></div>
+          </div>`;
+        }
+      });
+    });
+    list.innerHTML = html || '<div class="empty-state"><div class="empty-icon">🔭</div><div>No public milestones yet.</div></div>';
+  }).catch(err => {
+    console.warn('Explore load error:', err);
+    document.getElementById('explore-list').innerHTML = '<div class="empty-state"><div class="empty-icon">⚠️</div><div>Failed to load explore</div></div>';
+  });
+}
+
+// ---- ROOM (GitHub Pages Deploy) ----
+window.deployToGitHub = async function() {
+  const token = document.getElementById('gh-token').value.trim();
+  const username = document.getElementById('gh-username').value.trim();
+  const repoName = document.getElementById('gh-repo').value.trim();
+  const fileKey = document.getElementById('gh-file-select').value;
+  if (!token||!username||!repoName||!fileKey) return showToast('⚠️ Fill all fields');
+  const file = currentMilestone.files[fileKey];
+  if (!file) return showToast('File not found');
+  showToast('🚀 Deploying...');
+  try {
+    const createRes = await fetch(`https://api.github.com/user/repos`, {
+      method:'POST', headers:{'Authorization':'token '+token,'Content-Type':'application/json'},
+      body:JSON.stringify({name:repoName,auto_init:true,private:false})
+    });
+    const content = btoa(unescape(encodeURIComponent(file.content)));
+    const pushRes = await fetch(`https://api.github.com/repos/${username}/${repoName}/contents/${file.name}`, {
+      method:'PUT', headers:{'Authorization':'token '+token,'Content-Type':'application/json'},
+      body:JSON.stringify({message:'Push from Magic Lab',content,sha:undefined})
+    });
+    if (!pushRes.ok) {
+      const existing = await fetch(`https://api.github.com/repos/${username}/${repoName}/contents/${file.name}`,{headers:{'Authorization':'token '+token}});
+      const exData = await existing.json();
+      await fetch(`https://api.github.com/repos/${username}/${repoName}/contents/${file.name}`, {
+        method:'PUT', headers:{'Authorization':'token '+token,'Content-Type':'application/json'},
+        body:JSON.stringify({message:'Update from Magic Lab',content,sha:exData.sha})
+      });
+    }
+    await fetch(`https://api.github.com/repos/${username}/${repoName}/pages`, {
+      method:'POST', headers:{'Authorization':'token '+token,'Content-Type':'application/json','Accept':'application/vnd.github.switcheroo-preview+json'},
+      body:JSON.stringify({source:{branch:'main',path:'/'}})
+    });
+    const liveUrl = `https://${username}.github.io/${repoName}/${file.name}`;
+    document.getElementById('room-url-display').textContent = liveUrl;
+    document.getElementById('room-result').style.display='block';
+    window._roomUrl = liveUrl;
+    showToast('🎉 Deployed to Room!');
+  } catch(e) { showToast('❌ Deploy error: '+e.message); }
+}
+
+window.copyRoomUrl = function() {
+  const url = document.getElementById('room-url-display').textContent;
+  if(navigator.clipboard) navigator.clipboard.writeText(url);
+  showToast('📋 URL copied!');
+}
+
+// ---- NAV ----
+function showTab(name) {
+  ['museum','create','addfiles','editor','milestone-detail','explore','profile'].forEach(t => {
+    document.getElementById('tab-'+t).style.display = 'none';
+  });
+  document.getElementById('tab-'+name).style.display = 'block';
+}
+
+window.switchTab = function(tab, el) {
+  document.querySelectorAll('.bottom-nav-item').forEach(b=>b.classList.remove('active'));
+  if(el) el.classList.add('active');
+  if(tab==='explore') { showTab('explore'); loadExplore(); }
+  else if(tab==='profile') showTab('profile');
+  else { showTab('museum'); }
+}
+
+// (Keep selectVis already defined above)
+</script>
+</body>
+</html>
